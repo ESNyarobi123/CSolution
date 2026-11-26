@@ -676,6 +676,39 @@ async function recordApprovedSale(db: Client, actor: User, approval: LockedAppro
   return sale
 }
 
+export async function createCsbotQuotation(
+  input: { requestId: string; productId: string; quantity: number }, staffId: string,
+) {
+  return transaction(async db => {
+    const user = await first<User>(db, "SELECT id,name,email,role FROM staff WHERE id=$1 AND active", [staffId])
+    if (!user || !can(user.role, "sales")) throw new ShopError("Quotation staff is unavailable.", 503)
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [input.requestId])
+    const existing = await first<{ id: string; number: string; created_by: string; version: number;
+      sale_id: string | null; lines: { productId: string; quantity: number; name: string }[]; total: number }>(
+      db, "SELECT id,number,created_by,version,sale_id,lines,total FROM quotations WHERE request_id=$1 FOR UPDATE", [input.requestId],
+    )
+    const currency = required(await first<{ currency: string }>(db, "SELECT currency FROM business WHERE id=1"), "Shop currency is unavailable.").currency
+    if (existing) {
+      const [line] = existing.lines
+      if (existing.created_by !== user.id || existing.version !== 1 || existing.sale_id || existing.lines.length !== 1 ||
+          line.productId !== input.productId || line.quantity !== input.quantity) {
+        throw new ShopError("Quotation has changed. Ask the sales team to review it.", 409)
+      }
+      return { number: existing.number, name: line.name, quantity: line.quantity, amount: Number(existing.total), currency }
+    }
+    const product = await first<Product>(db, "SELECT * FROM products WHERE id=$1 AND active FOR UPDATE", [input.productId])
+    if (!product || product.type !== "Stocked" || product.on_hand < input.quantity) {
+      throw new ShopError("Requested stock is unavailable.", 409)
+    }
+    const saved = await checkout(db, user, {
+      action: "quote", requestId: input.requestId, customerId: null,
+      lines: [{ productId: product.id, quantity: input.quantity }], discount: 0, tax: 0, validUntil: null,
+    })
+    return { number: saved.number, name: product.name, quantity: input.quantity,
+      amount: product.price * input.quantity, currency }
+  })
+}
+
 export async function changeShop(raw: unknown, user: User) {
   const parsed = schema.safeParse(raw)
   if (!parsed.success) {

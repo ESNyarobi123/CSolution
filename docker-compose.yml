@@ -41,6 +41,8 @@ services:
       CSOLUTION_DEMO: ${CSOLUTION_DEMO:-0}
       # CSbot reads prices and photos from /api/csbot using this shared token.
       CSBOT_CATALOG_TOKEN: ${CSBOT_CATALOG_TOKEN:-}
+      CSBOT_QUOTATION_TOKEN: ${CSBOT_QUOTATION_TOKEN:-}
+      CSBOT_QUOTATION_STAFF_ID: ${CSBOT_QUOTATION_STAFF_ID:-}
       TZ: Africa/Dar_es_Salaam
     ports:
       - "127.0.0.1:${APP_PORT:-3085}:3085"

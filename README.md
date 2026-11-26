@@ -190,3 +190,7 @@ Bidhaa isiyo na picha huonekana kama boksi kwenye CSbot, na CSbot humwambia mtej
 
 ## Tovuti iliyopandishwa
 `https://csolution.yunigo.online` inaendesha kwenye server ya `139.84.245.9` kupitia Caddy. App na database zinaendesha kama containers za Docker zenye `restart: unless-stopped`, na Docker/Caddy zinaanza wenyewe server ikirestart.
+
+## Quotation za CSbot
+
+`POST /api/csbot/quotations` huunda quotation ya bidhaa moja ya stock kwa bei ya POS. Huomba bearer token ya `CSBOT_QUOTATION_TOKEN` (herufi 32 au zaidi, tofauti na token ya katalogi) na `CSBOT_QUOTATION_STAFF_ID` ya mhudumu hai mwenye ruhusa ya mauzo. POS hupima stock ndani ya transaction ileile na hutumia `requestId` kuzuia quotation zinazojirudia. Mhudumu bado anaweza kukagua quotation na kuiendeleza kwenye POS.
