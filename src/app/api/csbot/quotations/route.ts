@@ -1,12 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 import { noStore } from "@/lib/csbot-catalog"
+import { createCsbotProforma, proformaInput } from "@/lib/csbot-proforma"
 import { createCsbotQuotation, ShopError } from "@/lib/mutations"
 
 const digest = (value: string) => createHash("sha256").update(value).digest()
-const input = z.strictObject({
+const input = z.union([z.strictObject({
   requestId: z.uuid(), productId: z.uuid(), quantity: z.number().int().min(1).max(500),
-})
+}), proformaInput])
 
 export async function POST(request: Request) {
   const token = process.env.CSBOT_QUOTATION_TOKEN?.trim()
@@ -20,7 +21,8 @@ export async function POST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: "Invalid quotation." }, { status: 400, headers: noStore })
   try {
-    const data = await createCsbotQuotation(parsed.data, staffId.data)
+    const data = "mode" in parsed.data ? await createCsbotProforma(parsed.data, staffId.data)
+      : await createCsbotQuotation(parsed.data, staffId.data)
     return Response.json(data, { headers: noStore })
   } catch (error) {
     if (error instanceof ShopError) {
