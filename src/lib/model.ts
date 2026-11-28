@@ -26,7 +26,10 @@ export type Sale = {
   id: string; number: string; invoice: string; customer_id: string | null; customer_name: string;
   customer_address: string; customer_phone: string; buyer_type: BuyerType; cashier: string; kind: string; subtotal: number;
   discount: number; tax: number; total: number; cost?: number; net_revenue: number; net_cost?: number; paid: number; credits: number;
-  balance: number; due_date: string | null; last_payment_at: string | null; created_at: string; status: "Paid" | "Partial" | "Unpaid" | "Returned"
+  balance: number; due_date: string | null; last_payment_at: string | null; created_at: string;
+  edited_at: string | null; edited_by: string | null; edit_count: number;
+  voided_at: string | null; voided_by: string | null; void_reason: string;
+  status: "Paid" | "Partial" | "Unpaid" | "Returned" | "Voided"
 }
 export type Line = { productId: string; quantity: number; price?: number; serial?: string; listPrice?: number; negotiationNote?: string }
 export type SaleLine = {

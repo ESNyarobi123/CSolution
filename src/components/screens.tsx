@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, type ReactNode } from "react"
-import { Archive, ArchiveRestore, ArrowDownLeft, ArrowUpRight, BadgeCheck, Box, ChartNoAxesCombined, ChevronRight, CircleDollarSign, Download, Edit3, Eye, FileText, ListFilter, Layers3, PackageOpen, Plus, RadioTower, ReceiptText, RotateCcw, ScrollText, Settings2, Store, Trash2, Truck, UserCheck, Users, UserX, Wallet } from "lucide-react"
+import { Archive, ArchiveRestore, ArrowDownLeft, ArrowUpRight, BadgeCheck, Ban, Box, ChartNoAxesCombined, ChevronRight, CircleDollarSign, Download, Edit3, Eye, FileText, ListFilter, Layers3, PackageOpen, Plus, RadioTower, ReceiptText, RotateCcw, ScrollText, Settings2, Store, Trash2, Truck, UserCheck, Users, UserX, Wallet } from "lucide-react"
 import { can, capabilityGroups, ownSalesOnly, roles } from "@/lib/access"
 import { type DeletableRecord, deletableRecords } from "@/lib/management"
 import { date, initials, money, num, shopDay } from "@/lib/format"
@@ -22,7 +22,7 @@ export type Panel =
   { kind:"productStatus"; id:string; title:string; active:boolean } |
   { kind:"staffStatus"; id:string; title:string; active:boolean } |
   { kind:"sale"|"quote"; record?:Quote } | { kind:"purchase"|"settings"|"search" } |
-  { kind:"saleDetail"|"invoice"|"receipt"|"payment"|"return"|"editSale"|"jobDetail"|"material"|"jobStatus"; id:string } |
+  { kind:"saleDetail"|"invoice"|"receipt"|"payment"|"return"|"editSale"|"voidSale"|"jobDetail"|"material"|"jobStatus"; id:string } |
   { kind:"quoteDetail"; record:Quote }
 
 type Props = { data: Snapshot; open: (panel: Panel) => void }
@@ -165,24 +165,26 @@ export function Inventory({ data,open,initialLow = false }: Props & { initialLow
       ]} />}
   </>
 }
-function salesColumns(open: Props["open"], invoice: boolean, canEdit: boolean): Column<Sale>[] {
+function salesColumns(open: Props["open"], invoice: boolean, canEdit: boolean, canVoid = false): Column<Sale>[] {
   return [
     {label:invoice?"Invoice":"Sale ID",cell:s=><TextLink run={()=>open({kind:invoice?"invoice":"saleDetail",id:s.id})}>{invoice?s.invoice:s.number}</TextLink>},
     {label:"Customer",cell:s=><span className="customer-cell"><span className="avatar mini">{initials(s.customer_name)}</span><span>{s.customer_name}<small className="table-sub">{s.buyer_type}</small></span></span>},
     {label:invoice?"Due date":"Sale type",cell:s=>invoice?date(s.due_date):s.kind},
     {label:"Issued",cell:s=>date(s.created_at)},
     {label:"Total",cell:s=><><strong>{money(invoice ? s.total : s.total-s.credits)}</strong>{!invoice && s.credits>0 && <small className="table-sub">After returns</small>}</>,numeric:true},
-    {label:"Balance",cell:s=>money(s.balance),numeric:true},{label:"Status",cell:s=><Badge value={s.status} />},
+    {label:"Balance",cell:s=>money(s.balance),numeric:true},
+    {label:"Status",cell:s=><><Badge value={s.status} />{s.edited_at&&<small className="table-sub">Edited{s.edit_count>1?` ${s.edit_count}×`:""} by {s.edited_by ?? "staff"} · {date(s.edited_at)}</small>}</>},
     rowActions<Sale>(s=>invoice?s.invoice:s.number,s=>[
       {label:"View sale",icon:Eye,run:()=>open({kind:"saleDetail",id:s.id})},
-      ...(canEdit ? [editAction("Edit sale", ()=>open({kind:"editSale",id:s.id}))] : []),
+      ...(canEdit && s.status!=="Voided" ? [editAction("Edit sale", ()=>open({kind:"editSale",id:s.id}))] : []),
       {label:"View invoice",icon:FileText,run:()=>open({kind:"invoice",id:s.id})},
       ...(s.paid>0 ? [{label:"View receipt",icon:ReceiptText,run:()=>open({kind:"receipt",id:s.id})}] : []),
-      ...(s.balance>0 ? [{label:"Record payment",icon:Wallet,run:()=>open({kind:"payment",id:s.id})}] : [])
+      ...(s.balance>0 ? [{label:"Record payment",icon:Wallet,run:()=>open({kind:"payment",id:s.id})}] : []),
+      ...(canVoid && s.status!=="Voided" ? [{label:"Void sale",icon:Ban,run:()=>open({kind:"voidSale",id:s.id}),destructive:true}] : [])
     ])
   ]
 }
-const saleStatuses = ["All sales","Paid","Partial","Unpaid","Returned"] as const
+const saleStatuses = ["All sales","Paid","Partial","Unpaid","Returned","Voided"] as const
 const defaultSalesFilters = { query:"",period:"all",from:"",to:"",type:"",status:"All sales",sort:"recent" }
 
 export function Sales({ data,open,balancesOnly = false }: Props & { balancesOnly?: boolean }) {
@@ -205,7 +207,7 @@ export function Sales({ data,open,balancesOnly = false }: Props & { balancesOnly
     const searchable = fields(sale.number,sale.invoice,sale.customer_name,sale.customer_phone,sale.cashier,sale.buyer_type).toLowerCase()
     return text.every(term=>searchable.includes(term))
   })
-  const counts: Record<string,number> = { "All sales":matches.length, Paid:0, Partial:0, Unpaid:0, Returned:0 }
+  const counts: Record<string,number> = { "All sales":matches.length, Paid:0, Partial:0, Unpaid:0, Returned:0, Voided:0 }
   for (const sale of matches) counts[sale.status]++
   const results = matches.filter(sale=>status==="All sales" || sale.status===status)
   const latest = (a: Sale,b: Sale)=>new Date(b.created_at).getTime()-new Date(a.created_at).getTime()
@@ -217,7 +219,7 @@ export function Sales({ data,open,balancesOnly = false }: Props & { balancesOnly
       default: return latest(a,b)
     }
   })
-  const totals = results.reduce((sum,sale)=>({
+  const totals = results.reduce((sum,sale)=> sale.status==="Voided" ? sum : ({
     invoiced:sum.invoiced + sale.total - sale.credits, collected:sum.collected + sale.paid, balance:sum.balance + sale.balance
   }),{invoiced:0,collected:0,balance:0})
 
@@ -255,7 +257,7 @@ export function Sales({ data,open,balancesOnly = false }: Props & { balancesOnly
           {item} <span>{num(counts[item])}</span>
         </button>)}
       </div>}
-      <Table key={[query,period,from,to,type,status,sort].join("|")} rows={results} columns={salesColumns(open,false,can(data.user.role,"pricing")||can(data.user.role,"requestApprovals"))}
+      <Table key={[query,period,from,to,type,status,sort].join("|")} rows={results} columns={salesColumns(open,false,can(data.user.role,"pricing")||can(data.user.role,"requestApprovals"),can(data.user.role,"admin"))}
         empty={available.length ? "No sales match these filters" : balancesOnly ? "No invoices with an open balance" : "No sales recorded yet"} />
     </article>
   </div>
@@ -274,7 +276,7 @@ export function Documents({ data,open,page,go }: Props & { page:string; go:(page
   const {query,status,buyer,from,to} = filters
   const change = (field:keyof typeof filters,value:string)=>setFilters(current=>({...current,[field]:value}))
   const text = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const receipts = data.sales.filter(sale=>sale.paid>0).sort((a,b)=>
+  const receipts = data.sales.filter(sale=>sale.paid>0 && sale.status!=="Voided").sort((a,b)=>
     new Date(b.last_payment_at ?? b.created_at).getTime()-new Date(a.last_payment_at ?? a.created_at).getTime())
   const invalidDates = Boolean(from && to && from>to)
   const match = (labels:string, documentDate:string, documentStatus:string, buyerType:string)=>{
@@ -305,7 +307,7 @@ export function Documents({ data,open,page,go }: Props & { page:string; go:(page
       <div className="document-filters">
         <SearchBox value={query} change={value=>change("query",value)} placeholder="Search document, sale or buyer…" />
         <Select aria-label="Document status" value={status} onChange={event=>change("status",event.target.value)}>
-          <option value="">All statuses</option>{(tab==="quotations" ? ["Open","Expired","Converted"] : ["Paid","Partial","Unpaid","Returned"]).map(option=><option key={option}>{option}</option>)}
+          <option value="">All statuses</option>{(tab==="quotations" ? ["Open","Expired","Converted"] : ["Paid","Partial","Unpaid","Returned","Voided"]).map(option=><option key={option}>{option}</option>)}
         </Select>
         <Select aria-label="Filter by buyer type" value={buyer} onChange={event=>change("buyer",event.target.value)}>
           <option value="">All buyers</option>{buyerTypes.map(option=><option key={option}>{option}</option>)}
@@ -328,7 +330,7 @@ export function Documents({ data,open,page,go }: Props & { page:string; go:(page
           ] : [])
         ])
       ]} /> : <Table rows={sales} key={JSON.stringify(filters)} empty={size ? "No documents match these filters" : "No documents yet"}
-        columns={tab==="invoices" ? salesColumns(open,true,false) : [
+        columns={tab==="invoices" ? salesColumns(open,true,false,can(data.user.role,"admin")) : [
           {label:"Receipt",cell:s=><TextLink run={()=>open({kind:"receipt",id:s.id})}>RC-{s.number}</TextLink>},
           {label:"Buyer",cell:s=>buyerLabel(s.customer_name,s.buyer_type)},{label:"Invoice",cell:s=>s.invoice},
           {label:"Last payment",cell:s=>date(s.last_payment_at)},

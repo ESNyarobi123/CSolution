@@ -38,6 +38,9 @@ const editSaleInput = z.object({
   })).min(1).max(100),
   discount: amount.default(0), expectedTotal: transactionAmount.optional()
 })
+const voidSaleInput = z.object({
+  action: z.literal("voidSale"), saleId: id, reason: z.string().trim().min(1, "Enter why this sale is being voided.").max(300)
+})
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("group"), kind: z.enum(["categories", "brands"]), id: id.optional(), name, description: text }),
   z.object({ action: z.literal("product"), id: id.optional(), name, sku: z.string().trim().min(1).max(60),
@@ -60,6 +63,7 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reviewApproval"), id, decision: z.enum(["approve","reject"]), note: text, recordSale: z.boolean().optional() }),
   z.object({ action: z.literal("completeApprovedSale"), id }),
   editSaleInput,
+  voidSaleInput,
   z.object({ action: z.literal("job"), id: id.optional(), title: name, customerId: id.nullable(), saleId: id.nullable(),
     technicianId: id.nullable(), location: text, notes: text, scheduled: day.nullable(), status: z.enum(jobStatuses), services: installationSelection }),
   z.object({ action: z.literal("installationRequest"), title: name, customerId: id.nullable(), saleId: id.nullable(),
@@ -87,7 +91,7 @@ const rules: Record<Action["action"], Capability> = {
   requestSaleApproval: "requestApprovals", requestReturnApproval: "requestApprovals", reviewApproval: "reviewApprovals", completeApprovedSale: "requestApprovals",
   editSale: "pricing",
   installationRequest: "requestJobs", installationType: "scheduleJobs", expense: "reports", settings: "admin", staff: "admin",
-  purchaseReference: "admin", productStatus: "admin", staffStatus: "admin", deleteRecord: "admin"
+  purchaseReference: "admin", productStatus: "admin", staffStatus: "admin", deleteRecord: "admin", voidSale: "admin"
 }
 
 export class ShopError extends Error {
@@ -386,8 +390,10 @@ async function checkout(db: Client, user: User, input: Checkout, options?: { req
 }
 
 async function lockSale(db: Client, user: User, saleId: string) {
-  return required(await first(db,`SELECT id,customer_id FROM sales WHERE id=$1
+  const sale = required(await first<{ id:string; customer_id:string|null; voided_at:string|null }>(db,`SELECT id,customer_id,voided_at FROM sales WHERE id=$1
     AND ($2::uuid IS NULL OR cashier_id=$2) FOR UPDATE`,[saleId,ownSalesOnly(user.role) ? user.id : null]),"Sale could not be found.")
+  if (sale.voided_at) throw new ShopError("This sale has been voided.",409)
+  return sale
 }
 
 async function recordReturn(db: Client, user: User, input: z.infer<typeof returnInput>, preview = false, approved?: ApprovalSummary) {
@@ -427,7 +433,7 @@ async function recordReturn(db: Client, user: User, input: z.infer<typeof return
 }
 
 async function serialInUse(db: Client, productId: string, serial: string, exceptLineIds: string[]) {
-  return first(db, `SELECT l.id FROM sale_items l
+  return first(db, `SELECT l.id FROM sale_items l JOIN sales s ON s.id=l.sale_id AND s.voided_at IS NULL
     WHERE l.product_id=$1 AND l.serial<>'' AND lower(l.serial)=lower($2) AND NOT (l.id = ANY($3::uuid[]))
     AND NOT EXISTS (SELECT 1 FROM returns r WHERE r.sale_item_id=l.id AND r.restock)
     UNION ALL
@@ -441,11 +447,12 @@ async function editSale(db: Client, user: User, input: z.infer<typeof editSaleIn
   if (options?.request && !input.reason) throw new ShopError("Write why this sale needs to change.")
   const sale = required(await first<{
     id: string; number: string; customer_id: string | null; customer_name: string; buyer_type: BuyerType;
-    discount: number; tax: number; total: number; sold_on: string
-  }>(db, `SELECT id,number,customer_id,customer_name,buyer_type,discount,tax,total,
+    discount: number; tax: number; total: number; sold_on: string; voided_at: string | null
+  }>(db, `SELECT id,number,customer_id,customer_name,buyer_type,discount,tax,total,voided_at,
     (created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date::text AS sold_on
     FROM sales WHERE id=$1 AND ($2::uuid IS NULL OR cashier_id=$2) FOR UPDATE`,
     [input.saleId, ownSalesOnly(user.role) ? user.id : null]), "Sale could not be found.")
+  if (sale.voided_at) throw new ShopError("This sale has been voided.", 409)
   const duplicate = await first(db, "SELECT requested_by,kind FROM approval_requests WHERE id=$1", [input.requestId])
   const sameRequest = options?.exceptApprovalId?.toLowerCase() === input.requestId.toLowerCase()
   if (duplicate && !sameRequest) {
@@ -583,8 +590,8 @@ async function editSale(db: Client, user: User, input: z.infer<typeof editSaleIn
   const serviceOnly = items.every(item => item.product.type === "Service")
   const kind = serviceOnly ? "Service only" : items.some(item => item.product.type === "Service") || hasJob ? "Equipment + installation" : "Equipment"
   await db.query(`UPDATE sales SET customer_id=$2,customer_name=$3,customer_address=$4,customer_phone=$5,buyer_type=$6,
-    kind=$7,subtotal=$8,discount=$9,total=$10,cost=$11 WHERE id=$1`,
-    [sale.id, customer.id, customer.name, customer.address, customer.phone, customer.buyerType, kind, subtotal, input.discount, total, cost])
+    kind=$7,subtotal=$8,discount=$9,total=$10,cost=$11,edited_at=now(),edited_by=$12,edit_count=edit_count+1 WHERE id=$1`,
+    [sale.id, customer.id, customer.name, customer.address, customer.phone, customer.buyerType, kind, subtotal, input.discount, total, cost, user.id])
   const services = items.filter(item => item.product.installation)
     .filter((item, index, list) => list.findIndex(other => other.productId === item.productId) === index)
     .map(item => ({ product_id: item.productId, name: item.product.name, price: item.price }))
@@ -597,6 +604,25 @@ async function editSale(db: Client, user: User, input: z.infer<typeof editSaleIn
   const moneyText = (value: number) => "TZS " + value.toLocaleString("en-US")
   await audit(db, user, "Sale edited", `${sale.number} · ${moneyText(sale.total)} → ${moneyText(total)} · ${customer.name}` +
     (input.reason ? " · " + input.reason : ""))
+  return { id: sale.id }
+}
+
+async function voidSale(db: Client, user: User, input: z.infer<typeof voidSaleInput>) {
+  const sale = required(await first<{ id:string; number:string; voided_at:string|null }>(db,
+    "SELECT id,number,voided_at FROM sales WHERE id=$1 FOR UPDATE", [input.saleId]), "Sale could not be found.")
+  if (sale.voided_at) throw new ShopError("This sale has already been voided.",409)
+  const returned = await first(db, "SELECT 1 FROM returns r JOIN sale_items l ON l.id=r.sale_item_id WHERE l.sale_id=$1 LIMIT 1",[sale.id])
+  if (returned) throw new ShopError("This sale has returns recorded. Keep the sale and record another return instead.",409)
+  const items = await rows<{ product_id:string; quantity:number; type:string }>(db,
+    "SELECT product_id,quantity,type FROM sale_items WHERE sale_id=$1 ORDER BY id FOR UPDATE",[sale.id])
+  for (const item of items) {
+    if (item.type === "Stocked") await moveStock(db,user,item.product_id,item.quantity,"Sale voided",sale.number)
+  }
+  await db.query("UPDATE sales SET voided_at=now(),voided_by=$2,void_reason=$3 WHERE id=$1",[sale.id,user.id,input.reason])
+  // The sale no longer stands, so its documents must not keep pointing at it.
+  await db.query("UPDATE installations SET sale_id=NULL WHERE sale_id=$1",[sale.id])
+  await db.query("UPDATE quotations SET sale_id=NULL WHERE sale_id=$1",[sale.id])
+  await audit(db,user,"Sale voided",sale.number+" · "+input.reason)
   return { id: sale.id }
 }
 
@@ -759,6 +785,8 @@ export async function changeShop(raw: unknown, user: User) {
     switch (input.action) {
       case "deleteRecord":
         return deleteRecord(db,user,input.record,input.id)
+      case "voidSale":
+        return voidSale(db,user,input)
       case "productStatus": {
         const item = required(await first(db,"SELECT id,sku,active,on_hand FROM products WHERE id=$1 FOR UPDATE",[input.id]),"Product could not be found.")
         if (item.active === input.active) return { id:input.id }

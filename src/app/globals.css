@@ -310,6 +310,8 @@ input[type="checkbox"] { accent-color: var(--blue); }
 .paper-head h3 { font-size: 23px; color: var(--blue-deep); }
 .paper-head small,.paper-meta small,.paper-meta span,.paper-meta strong { display: block; }
 .paper-head small,.paper-meta small,.paper-meta span { font-size: 11px; color: var(--muted); }
+.paper-notes { display: grid; gap: 4px; margin: -4px 0 14px; padding: 8px 10px; border-radius: 8px; background: var(--wash-blue); }
+.paper-notes p { font-size: 11px; color: var(--blue-deep); }
 .paper-totals { margin: 13px 0 0 auto; width: min(100%,290px); }
 .paper-totals div,.paper-payments p { display: flex; justify-content: space-between; gap: 6px; padding: 4px 3px; border-bottom: 1px solid var(--line); font-size: 11.5px; }
 .paper-totals div:last-child { background: var(--wash-blue); color: var(--blue-deep); border-bottom: none; }

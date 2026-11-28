@@ -16,6 +16,7 @@ export function FrontOfficeDashboard({ data,open,go }: WorkspaceProps & { go: (p
   const { from,to } = data.reportRange
   const isToday = from===data.today && to===data.today
   const periodSales = data.sales.filter(sale=>{
+    if (sale.status==="Voided") return false
     const day = shopDay(sale.created_at)
     return day>=from && day<=to
   })

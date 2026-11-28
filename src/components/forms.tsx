@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Box, Check, CircleDollarSign, ClipboardCheck, CopyPlus, CreditCard, FileText, ImagePlus, Minus, PackageOpen, PenLine, Plus, ReceiptText, ShoppingCart, Trash2, UploadCloud, Wallet, Wrench } from "lucide-react"
+import { Ban, Box, Check, CircleDollarSign, ClipboardCheck, CopyPlus, CreditCard, FileText, ImagePlus, Minus, PackageOpen, PenLine, Plus, ReceiptText, ShoppingCart, Trash2, UploadCloud, Wallet, Wrench } from "lucide-react"
 import { can, roles } from "@/lib/access"
 import { date, money, num, requestJSON } from "@/lib/format"
 import { customerTypes, expenseCategories, jobStatuses, methods, productTypes, type BuyerType, type Customer, type Expense, type Group, type Job, type JobDetail, type Line, type Person, type Product, type Purchase, type Quote, type Sale, type SaleDetail, type Snapshot, type Staff } from "@/lib/model"
@@ -588,7 +588,7 @@ export function JobForm({ data, record, close, save }: FormProps & { record?: Jo
     <div className="form-grid">
       <Field label="Job title"><input name="title" defaultValue={record?.title} required /></Field>
       <Field label="Linked sale"><Select value={saleId} disabled={Boolean(record)} onChange={e=>setSale(e.target.value)}>
-        <option value="">Standalone service job</option>{data.sales.map(s=><option value={s.id} key={s.id}>{s.number} · {s.customer_name}</option>)}
+        <option value="">Standalone service job</option>{data.sales.filter(s=>s.status!=="Voided").map(s=><option value={s.id} key={s.id}>{s.number} · {s.customer_name}</option>)}
       </Select></Field>
       {!saleId && <Field label="Customer"><Select name="customerId" defaultValue={record?.customer_id ?? ""}><option value="">Walk-in customer</option><PeopleOptions people={data.customers} /></Select></Field>}
       <Field label="Technician"><Select name="technicianId" defaultValue={record?.technician_id ?? ""}><option value="">Assign later</option><PeopleOptions people={data.staff.filter(u=>u.role==="Technician" && (u.active || u.id===record?.technician_id))} /></Select></Field>
@@ -616,7 +616,7 @@ export function InstallationRequestForm({ data, close, save }: FormProps) {
     <div className="form-grid">
       <Field label="Work title"><input name="title" required maxLength={160} placeholder="Office Wi-Fi setup" /></Field>
       <Field label="Linked sale"><Select value={saleId} onChange={event=>setSale(event.target.value)}>
-        <option value="">Standalone request</option>{data.sales.map(sale=><option key={sale.id} value={sale.id}>{sale.number} · {sale.customer_name}</option>)}
+        <option value="">Standalone request</option>{data.sales.filter(sale=>sale.status!=="Voided").map(sale=><option key={sale.id} value={sale.id}>{sale.number} · {sale.customer_name}</option>)}
       </Select></Field>
       {!saleId && <Field label="Customer or agent"><Select name="customerId" required defaultValue="">{blank}<PeopleOptions people={data.customers} /></Select></Field>}
       <Field label="Location"><input name="location" required maxLength={2000} /></Field>
@@ -871,6 +871,21 @@ export function SaleEditForm({ data, detail, close, save }: FormProps & { detail
     </Field>}
     <ErrorLine message={stockError || discountError || customerError} />
     {unchanged && !stockError && !discountError && !customerError && <p className="checkout-hint">Change the buyer, items, prices or discount before saving.</p>}
+  </Form>
+}
+
+export function SaleVoidForm({ detail, close, save }: SimpleProps & { detail: SaleDetail }) {
+  const sale = detail.sale
+  return <Form close={close} label="Void sale" busyLabel="Voiding sale…" destructive
+    onSave={f=>save({action:"voidSale",saleId:sale.id,reason:v(f,"reason")},"Sale voided")}>
+    <p className="checkout-hint">{sale.number} · {sale.invoice} · {money(sale.total)} · {sale.customer_name}</p>
+    <div className="confirm-card"><span className="metric-icon blue"><Ban size={19} aria-hidden="true" /></span>
+      <div><strong>This cancels the sale</strong>
+        <p>The record stays for audit, stocked items go back on the shelf, and the sale is removed from revenue, balances and reports. Payments already recorded stay visible on the sale. This cannot be undone.</p></div>
+    </div>
+    <Field label="Why is this sale being voided?" hint="Shown on the sale and kept in the audit log.">
+      <textarea name="reason" rows={3} maxLength={300} required placeholder="Duplicate entry, wrong buyer, or a sale that was never completed" />
+    </Field>
   </Form>
 }
 

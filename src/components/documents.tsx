@@ -9,7 +9,8 @@ import { ErrorLine } from "./ui"
 type Doc = {
   title: string; number: string; issued: string; due?: string | null; customer: string; address?: string; phone?: string;
   items: { name: string; quantity: number; price: number; serial?: string }[]; totals: { label: string; amount: number }[];
-  paymentList?: { method: string; amount: number; reference: string; created_at: string }[]
+  paymentList?: { method: string; amount: number; reference: string; created_at: string }[];
+  notes?: string[]
 }
 
 async function createDocumentPdf(doc: Doc, business: Business) {
@@ -65,6 +66,9 @@ async function createDocumentPdf(doc: Doc, business: Business) {
   if (doc.due) write((doc.title==="Quotation" ? "Valid until " : "Due ") + date(doc.due),553,y,{right:true})
   for (const text of [doc.address,doc.phone].filter(Boolean)) {
     for (const row of split(text!,280).slice(0,3)) { y-=14; write(row,42,y,{color:muted}) }
+  }
+  for (const note of doc.notes ?? []) {
+    for (const row of split(note,360).slice(0,2)) { y-=14; write(row,42,y,{color:blue,size:9}) }
   }
   y-=32
   const header = () => {
@@ -133,7 +137,11 @@ export function SaleDocument({ detail, business, kind }: { detail: SaleDetail; b
     items:detail.lines,totals:[{label:"Subtotal",amount:s.subtotal},...(s.discount ? [{label:"Discount",amount:-s.discount}] : []),
       ...(s.tax ? [{label:"Tax",amount:s.tax}] : []),{label:"Invoice total",amount:s.total},
       ...(s.credits ? [{label:"Return credits",amount:-s.credits}] : []),...(kind==="receipt" && refunds ? [{label:"Refunded",amount:-refunds}] : []),{label:"Paid",amount:s.paid},{label:"Balance due",amount:s.balance}],
-    paymentList:kind==="receipt" ? detail.payments : undefined
+    paymentList:kind==="receipt" ? detail.payments : undefined,
+    notes:[
+      ...(s.edited_at ? [`Edited by ${s.edited_by ?? "staff"} on ${date(s.edited_at)}`] : []),
+      ...(s.voided_at ? [`VOIDED by ${s.voided_by ?? "staff"} on ${date(s.voided_at)}${s.void_reason ? " · "+s.void_reason : ""}`] : [])
+    ]
   }
   return <DocumentView doc={doc} business={business} />
 }
@@ -177,6 +185,7 @@ function DocumentView({ doc, business }: { doc: Doc; business: Business }) {
         <div><h3>{doc.title}</h3><strong>{doc.number}</strong></div></header>
       <div className="paper-meta"><div><span>Bill to</span><strong>{doc.customer}</strong>{doc.address && <small>{doc.address}</small>}{doc.phone && <small>{doc.phone}</small>}</div>
         <div><span>Issued {date(doc.issued)}</span>{doc.due && <span>{doc.title==="Quotation" ? "Valid until" : "Due"} {date(doc.due)}</span>}</div></div>
+      {!!doc.notes?.length && <div className="paper-notes">{doc.notes.map((note,i)=><p key={i}>{note}</p>)}</div>}
       <table><thead><tr><th>Item</th><th>Qty</th><th className="numeric">Unit price</th><th className="numeric">Amount</th></tr></thead>
         <tbody>{doc.items.map((item,i)=><tr key={i}><td><strong>{item.name}</strong>{item.serial && <small className="table-sub">S/N {item.serial}</small>}</td><td>{num(item.quantity)}</td><td className="numeric">{num(item.price)}</td><td className="numeric">{num(item.price*item.quantity)}</td></tr>)}</tbody></table>
       <div className="paper-totals">{doc.totals.map(t=><div key={t.label}><span>{t.label}</span><strong>{money(t.amount)}</strong></div>)}</div>

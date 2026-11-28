@@ -13,14 +13,18 @@ export const saleSummary = `
   )
   SELECT s.id,s.number,s.invoice,s.customer_id,s.customer_name,s.customer_address,s.customer_phone,s.buyer_type,pay.last_payment_at,
     u.name AS cashier,s.kind,s.subtotal,s.discount,s.tax,s.total,s.cost,s.due_date::text,s.created_at,
+    s.edited_at,eu.name AS edited_by,s.edit_count,s.voided_at,vu.name AS voided_by,s.void_reason,
     s.total-s.tax-COALESCE(ret.credits,0)+COALESCE(ret.tax_credits,0) AS net_revenue,
     s.cost-COALESCE(ret.restocked_cost,0) AS net_cost,
     COALESCE(pay.paid,0)-COALESCE(ret.refunds,0) AS paid, COALESCE(ret.credits,0) AS credits,
-    s.total-COALESCE(ret.credits,0)-COALESCE(pay.paid,0)+COALESCE(ret.refunds,0) AS balance,
-    CASE WHEN COALESCE(ret.credits,0)>0 AND s.total=ret.credits THEN 'Returned'
+    CASE WHEN s.voided_at IS NOT NULL THEN 0
+      ELSE s.total-COALESCE(ret.credits,0)-COALESCE(pay.paid,0)+COALESCE(ret.refunds,0) END AS balance,
+    CASE WHEN s.voided_at IS NOT NULL THEN 'Voided'
+      WHEN COALESCE(ret.credits,0)>0 AND s.total=ret.credits THEN 'Returned'
       WHEN s.total-COALESCE(ret.credits,0)<=COALESCE(pay.paid,0)-COALESCE(ret.refunds,0) THEN 'Paid'
       WHEN COALESCE(pay.paid,0)-COALESCE(ret.refunds,0)>0 THEN 'Partial' ELSE 'Unpaid' END AS status
-  FROM sales s JOIN staff u ON s.cashier_id=u.id LEFT JOIN pay ON pay.sale_id=s.id LEFT JOIN ret ON ret.sale_id=s.id`
+  FROM sales s JOIN staff u ON s.cashier_id=u.id LEFT JOIN pay ON pay.sale_id=s.id LEFT JOIN ret ON ret.sale_id=s.id
+  LEFT JOIN staff eu ON eu.id=s.edited_by LEFT JOIN staff vu ON vu.id=s.voided_by`
 
 const jobSummary = `
   SELECT j.id,j.number,j.title,j.customer_id,COALESCE(c.name,s.customer_name) AS customer,j.sale_id,s.number AS sale,
@@ -39,12 +43,12 @@ const dailyResults = `WITH dates AS (
   SELECT (created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date AS day,
     total-tax AS revenue, cost AS cost_of_sales, 0 AS installation_materials, 0 AS installation_expenses,
     1 AS sale_count, 0 AS overhead, 0 AS collected FROM sales
-    WHERE ($3::uuid IS NULL OR cashier_id=$3)
+    WHERE voided_at IS NULL AND ($3::uuid IS NULL OR cashier_id=$3)
   UNION ALL
   SELECT (r.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,-r.credit+r.tax_credit,
     CASE WHEN r.restock THEN -l.cost*r.quantity ELSE 0 END,0,0,0,0,-r.refund
   FROM returns r JOIN sale_items l ON l.id=r.sale_item_id JOIN sales s ON s.id=l.sale_id
-    WHERE ($3::uuid IS NULL OR s.cashier_id=$3)
+    WHERE s.voided_at IS NULL AND ($3::uuid IS NULL OR s.cashier_id=$3)
   UNION ALL
   SELECT incurred,0,0,0,CASE WHEN job_id IS NOT NULL THEN amount ELSE 0 END,0,CASE WHEN job_id IS NULL THEN amount ELSE 0 END,0
     FROM expenses WHERE $3::uuid IS NULL AND incurred BETWEEN $1::date AND $2::date
@@ -52,7 +56,7 @@ const dailyResults = `WITH dates AS (
   SELECT (created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,0,0,quantity*cost,0,0,0,0 FROM installation_items WHERE $3::uuid IS NULL
   UNION ALL
   SELECT (p.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,0,0,0,0,0,0,p.amount
-    FROM payments p JOIN sales s ON s.id=p.sale_id WHERE ($3::uuid IS NULL OR s.cashier_id=$3)
+    FROM payments p JOIN sales s ON s.id=p.sale_id WHERE s.voided_at IS NULL AND ($3::uuid IS NULL OR s.cashier_id=$3)
 )
 SELECT dates.day::text,COALESCE(sum(revenue),0) AS sales,COALESCE(sum(revenue-cost_of_sales-installation_materials-installation_expenses),0) AS profit,
   COALESCE(sum(cost_of_sales),0) AS "costOfSales",COALESCE(sum(installation_materials),0) AS "installationMaterials",
@@ -73,12 +77,12 @@ async function breakdown({ from,to }: ReportRange) {
         CASE WHEN s.subtotal=0 THEN 0 ELSE l.quantity*l.price*(s.subtotal-s.discount)/s.subtotal END AS revenue,
         l.quantity*l.cost AS cost
       FROM sale_items l JOIN sales s ON s.id=l.sale_id
-      WHERE (s.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $1::date AND $2::date
+      WHERE s.voided_at IS NULL AND (s.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $1::date AND $2::date
       UNION ALL
       SELECT l.product_id,s.customer_id,s.buyer_type,-r.quantity,-r.credit+r.tax_credit,
         CASE WHEN r.restock THEN -l.cost*r.quantity ELSE 0 END
       FROM returns r JOIN sale_items l ON l.id=r.sale_item_id JOIN sales s ON s.id=l.sale_id
-      WHERE (r.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $1::date AND $2::date
+      WHERE s.voided_at IS NULL AND (r.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $1::date AND $2::date
     )
     SELECT d.kind,d.name,d.product_id,d.sku,
       round(sum(m.revenue)) AS sales,sum(m.quantity) AS units,round(sum(m.revenue-m.cost)) AS profit
@@ -119,7 +123,7 @@ export async function getSnapshot(user: User, period: ReportPeriod = { preset:"t
       ${ownSales ? "WHERE p.active" : ""} ORDER BY p.active DESC,p.name`),
     groupCounts("categories"), groupCounts("brands"),
     sells ? rows<Customer>(pool, `SELECT c.*,count(s.id) AS sales_count,COALESCE(sum(s.balance),0) AS outstanding
-      FROM customers c LEFT JOIN (${saleSummary}${ownSales ? " WHERE s.cashier_id=$1" : ""}) s ON s.customer_id=c.id
+      FROM customers c LEFT JOIN (${saleSummary} WHERE s.voided_at IS NULL${ownSales ? " AND s.cashier_id=$1" : ""}) s ON s.customer_id=c.id
       GROUP BY c.id ORDER BY c.name`, ownSales ? [user.id] : []) : [],
     inventory ? rows<Person>(pool, "SELECT id,name,phone,email,address FROM suppliers ORDER BY name") : [],
     inventory ? rows<Purchase>(pool, `SELECT p.id,p.number,s.name AS supplier,p.reference,p.total,p.created_at
@@ -145,7 +149,7 @@ export async function getSnapshot(user: User, period: ReportPeriod = { preset:"t
     first(pool, `SELECT count(*) FILTER (WHERE active) AS skus,${financials ? "COALESCE(sum(cost*on_hand),0)" : "0"} AS value
       FROM products WHERE type='Stocked'`),
     financials ? breakdown(range) : { products: [], brands: [], categories: [], agents: [] },
-    sells ? first(pool, "SELECT COALESCE(sum(balance),0) AS value FROM (" + saleSummary + (ownSales ? " WHERE s.cashier_id=$1" : "") + ") s", ownSales ? [user.id] : []) : undefined,
+    sells ? first(pool, "SELECT COALESCE(sum(balance),0) AS value FROM (" + saleSummary + " WHERE s.voided_at IS NULL" + (ownSales ? " AND s.cashier_id=$1" : "") + ") s", ownSales ? [user.id] : []) : undefined,
     inventory ? rows<SerialRecord>(pool, `SELECT DISTINCT ON (product_id,lower(serial))
       id,serial,product,sku,reference,source,customer,warranty_until,status
       FROM (
@@ -154,7 +158,7 @@ export async function getSnapshot(user: User, period: ReportPeriod = { preset:"t
           CASE WHEN r.restock THEN 'Restocked' WHEN r.id IS NOT NULL THEN 'Returned' ELSE 'Sold' END AS status,
           COALESCE(r.created_at,s.created_at) AS activity
         FROM sale_items l JOIN sales s ON l.sale_id=s.id JOIN products p ON p.id=l.product_id
-        LEFT JOIN returns r ON r.sale_item_id=l.id WHERE l.serial<>''
+        LEFT JOIN returns r ON r.sale_item_id=l.id WHERE l.serial<>'' AND s.voided_at IS NULL
         UNION ALL
         SELECT i.id,i.product_id,i.serial,p.name,p.sku,j.number,'Extra installation material',
           COALESCE(c.name,s.customer_name),NULL,'Installed',i.created_at

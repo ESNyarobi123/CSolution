@@ -139,6 +139,7 @@ export function Dashboard({ data, go, openSale, openQuote, openJob }: {
   const isToday = from===data.today && to===data.today
   const expenses = (kpi.overhead ?? 0)+(kpi.installationExpenses ?? 0)
   const periodSales = data.sales.filter(sale=>{
+    if (sale.status==="Voided") return false
     const day = shopDay(sale.created_at)
     return day>=from && day<=to
   })

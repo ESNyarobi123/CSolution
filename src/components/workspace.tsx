@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useEffectEvent, useRef, useState } from "react"
-import { Archive, ArchiveRestore, ArrowRight, BadgeCheck, Bell, Box, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronRight, CircleDollarSign, ClipboardCheck, CreditCard, FileText, LayoutDashboard, Layers3, LogOut, Menu, PackageOpen, PenLine, Plus, RadioTower, ReceiptText, RefreshCw, Search, Settings2, Store, Trash2, Truck, UserCheck, UserPlus, Users, UserX, Wallet, X, type LucideIcon } from "lucide-react"
+import { Archive, ArchiveRestore, ArrowRight, BadgeCheck, Ban, Bell, Box, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronRight, CircleDollarSign, ClipboardCheck, CreditCard, FileText, LayoutDashboard, Layers3, LogOut, Menu, PackageOpen, PenLine, Plus, RadioTower, ReceiptText, RefreshCw, Search, Settings2, Store, Trash2, Truck, UserCheck, UserPlus, Users, UserX, Wallet, X, type LucideIcon } from "lucide-react"
 import { can, ownSalesOnly, type Capability, type Role } from "@/lib/access"
 import { deletableRecords } from "@/lib/management"
 import { date, initials, money, num, RequestError, requestJSON } from "@/lib/format"
@@ -9,7 +9,7 @@ import type { JobDetail, SaleDetail, Snapshot } from "@/lib/model"
 import { maxReportDays, rangeDays, type ReportPeriod } from "@/lib/report-period"
 import { Dashboard } from "./dashboard"
 import { QuoteDocument, SaleDocument } from "./documents"
-import { CartForm, ContactForm, ExpenseForm, GroupForm, InstallationRequestForm, InstallationTypeForm, JobForm, JobStatusForm, MaterialForm, PaymentForm, ProductForm, PurchaseForm, PurchaseReferenceForm, ReturnForm, SaleEditForm, SettingsForm, StaffForm, StockForm, type Save } from "./forms"
+import { CartForm, ContactForm, ExpenseForm, GroupForm, InstallationRequestForm, InstallationTypeForm, JobForm, JobStatusForm, MaterialForm, PaymentForm, ProductForm, PurchaseForm, PurchaseReferenceForm, ReturnForm, SaleEditForm, SaleVoidForm, SettingsForm, StaffForm, StockForm, type Save } from "./forms"
 import { ApprovalDetail, Approvals, FrontOfficeDashboard } from "./front-office"
 import { Analytics, CustomerDetail, Customers, Documents, Expenses, Groups, Installations, Inventory, ProductDetail, Products, Sales, Settings, Suppliers, type Panel } from "./screens"
 import { ActionMenu, Badge, Brand, Empty, ErrorLine, Field, Form, Modal, SearchBox, Select, Table } from "./ui"
@@ -202,7 +202,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
         const quote = refreshResult?.quotes.find(q=>q.id===result.id)
         if (quote) return {kind:"quoteDetail",record:quote}
       }
-      if (current.kind==="payment"||current.kind==="return") return {kind:"saleDetail",id:current.id}
+      if (current.kind==="payment"||current.kind==="return"||current.kind==="voidSale") return {kind:"saleDetail",id:current.id}
       if (current.kind==="material"||current.kind==="jobStatus") return {kind:"jobDetail",id:current.id}
       return null
     })
@@ -407,6 +407,8 @@ function WorkspaceModal({ panel, close, open, go, formProps }: {
     }
     case "editSale": return modal("Edit sale",
       <LoadDetail<SaleDetail> type="sale" id={panel.id}>{detail=><SaleEditForm {...formProps} detail={detail} />}</LoadDetail>,true)
+    case "voidSale": return modal("Void sale",
+      <LoadDetail<SaleDetail> type="sale" id={panel.id}>{detail=><SaleVoidForm {...formProps} detail={detail} />}</LoadDetail>)
     case "saleDetail":
     case "invoice":
     case "receipt":
@@ -458,6 +460,7 @@ function LoadDetail<T>({ type,id,children }: { type:"sale"|"job";id:string;child
 }
 function SaleView({ detail,data,open }: { detail:SaleDetail;data:Snapshot;open:(panel:Panel)=>void }) {
   const s=detail.sale
+  const voided = s.status==="Voided"
   const showNegotiation = can(data.user.role,"pricing")
   const grossProfit = s.net_cost === undefined ? null : s.net_revenue - s.net_cost
   const pendingEdit = data.approvals.find(approval=>approval.kind==="Sale edit" && approval.status==="Pending" && approval.summary.saleNumber===s.number)
@@ -473,15 +476,18 @@ function SaleView({ detail,data,open }: { detail:SaleDetail;data:Snapshot;open:(
       <div><small>Cost of items</small><strong>{money(s.net_cost ?? 0)}</strong></div>
       <div><small>{grossProfit < 0 ? "Gross loss" : "Gross profit"}</small><strong className={grossProfit < 0 ? "amount-loss" : ""}>{money(grossProfit)}</strong></div>
     </div>}
-    {pendingEdit && <p className="checkout-hint">An edit to this sale is waiting for administrator approval.</p>}
+    {pendingEdit && !voided && <p className="checkout-hint">An edit to this sale is waiting for administrator approval.</p>}
+    {s.edited_at && <p className="checkout-hint">Edited{s.edit_count>1?` ${s.edit_count} times`:""} by {s.edited_by ?? "staff"} on {date(s.edited_at)}.</p>}
+    {s.voided_at && <p className="checkout-hint">Voided by {s.voided_by ?? "staff"} on {date(s.voided_at)}{s.void_reason ? ` · ${s.void_reason}` : ""}. Stock was restored and this sale is excluded from reports.</p>}
     <div className="detail-actions">
       <button className="button secondary small" onClick={()=>open({kind:"invoice",id:s.id})}><FileText size={16} /> View invoice</button>
-      {(can(data.user.role,"pricing")||can(data.user.role,"requestApprovals"))&&
+      {!voided&&(can(data.user.role,"pricing")||can(data.user.role,"requestApprovals"))&&
         <button className="button secondary small" onClick={()=>open({kind:"editSale",id:s.id})}><PenLine size={16} /> Edit sale</button>}
       {s.paid>0&&<button className="button secondary small" onClick={()=>open({kind:"receipt",id:s.id})}><ReceiptText size={16} /> View receipt</button>}
-      {s.balance>0&&<button className="button primary small" onClick={()=>open({kind:"payment",id:s.id})}><Plus size={16} /> Record payment</button>}
-      {(can(data.user.role,"pricing")||can(data.user.role,"requestApprovals"))&&detail.lines.some(line=>line.returned<line.quantity)&&
+      {!voided&&s.balance>0&&<button className="button primary small" onClick={()=>open({kind:"payment",id:s.id})}><Plus size={16} /> Record payment</button>}
+      {!voided&&(can(data.user.role,"pricing")||can(data.user.role,"requestApprovals"))&&detail.lines.some(line=>line.returned<line.quantity)&&
         <button className="button secondary small" onClick={()=>open({kind:"return",id:s.id})}>{can(data.user.role,"requestApprovals") ? "Request return" : "Record return"}</button>}
+      {!voided&&can(data.user.role,"admin")&&<button className="button danger small" onClick={()=>open({kind:"voidSale",id:s.id})}><Ban size={16} /> Void sale</button>}
     </div>
     <div className="detail-block"><h3>Items</h3><Table rows={detail.lines} columns={[
       {label:"Item",cell:l=><><strong>{l.name}</strong><small className="table-sub">{l.serial ? "S/N "+l.serial : l.sku}{l.returned>0 ? " · "+l.returned+" returned" : ""}</small>{l.warranty_until && <small className="table-sub">Warranty until {date(l.warranty_until)}</small>}</>},
