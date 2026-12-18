@@ -6,6 +6,7 @@ import { first, rows, transaction, type Client } from "./db"
 import { buyerTypes, customerTypes, expenseCategories, jobStatuses, methods, productTypes, type ApprovalSummary, type BuyerType, type Product } from "./model"
 import { deletableRecords, type DeletableRecord } from "./management"
 import { saleSummary } from "./queries"
+import { publishSaleChange } from "./sale-events"
 
 const id = z.uuid()
 const name = z.string().trim().min(1, "Enter a name.").max(160)
@@ -681,6 +682,7 @@ async function reviewApproval(db: Client, user: User, input: Extract<Action, { a
   await db.query(`UPDATE approval_requests SET status=$2,reviewed_by=$3,review_note=$4,reviewed_at=now(),result_sale_id=$5 WHERE id=$1`,
     [input.id,status,user.id,input.note,result?.id ?? editedSaleId ?? null])
   await audit(db,user,input.decision==="reject" ? "Approval rejected" : "Approval granted",approval.kind+" · "+input.id)
+  await publishSaleChange(db,approval.requested_by)
   return { id:input.id,refund:result?.refund,saleId:editedSaleId }
 }
 
@@ -702,6 +704,7 @@ async function recordApprovedSale(db: Client, actor: User, approval: LockedAppro
   const sale = await checkout(db,{...requester,role:"Front Office"},input,{approved:approval.summary})
   await db.query("UPDATE approval_requests SET status='Completed',result_sale_id=$2 WHERE id=$1",[approval.id,sale.id])
   await audit(db,actor,"Approved sale completed",approval.id+" · "+sale.number)
+  await publishSaleChange(db,approval.requested_by)
   return sale
 }
 

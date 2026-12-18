@@ -83,11 +83,16 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const [notice,setNotice] = useState("")
   const [error,setError] = useState("")
   const [refreshError,setRefreshError] = useState("")
+  const [liveConnected,setLiveConnected] = useState(false)
+  const [liveRevision,setLiveRevision] = useState(0)
   const [updating,setUpdating] = useState(false)
   const [period,setPeriod] = useState<ReportPeriod>({preset:"today"})
   const [customDates,setCustomDates] = useState<Snapshot["reportRange"] | null>(null)
   const generation = useRef(0)
   const autoPending = useRef(false)
+  const workspaceActive = useRef(true)
+  const liveDirty = useRef(false)
+  const retryRefresh = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastRefreshedPage = useRef("overview")
   const windowNotice = useRef<ReturnType<typeof setTimeout> | null>(null)
   const available = navigationFor(data.user.role)
@@ -97,6 +102,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const frontOffice = ownSalesOnly(data.user.role)
   const sells = can(data.user.role,"sales")
   const canSeeInventory = can(data.user.role,"inventory")
+  const hasLiveUpdates = can(data.user.role,"requestApprovals") || can(data.user.role,"reviewApprovals")
   const createActions = createEntries
     .filter(entry=>can(data.user.role,entry.permission))
     .map(({label,kind,icon})=>({label,icon,run:()=>open({kind})}))
@@ -104,10 +110,46 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const approvalAlerts = data.approvals.filter(item=>item.status===(frontOffice ? "Approved" : "Pending")).length
   const autoRefresh = useEffectEvent(()=>{
     if (document.visibilityState!=="visible" || panel || updating || autoPending.current) return
+    clearTimeout(retryRefresh.current)
     autoPending.current = true
-    void refresh().catch(()=>setRefreshError("Could not refresh the latest figures. Use Refresh now to try again."))
-      .finally(()=>{ autoPending.current = false })
+    liveDirty.current = false
+    let retryDelay = 0
+    void refresh().catch(()=>{
+      liveDirty.current = true
+      retryDelay = 3000
+      setRefreshError("Could not refresh the latest figures. Reconnecting…")
+    }).finally(()=>{
+      autoPending.current = false
+      if (workspaceActive.current && liveDirty.current) retryRefresh.current = setTimeout(()=>setLiveRevision(value=>value+1),retryDelay)
+    })
   })
+
+  useEffect(()=>{
+    if (!hasLiveUpdates) return
+    const source = new EventSource("/api/shop/events")
+    const ready = ()=>{
+      setLiveConnected(true)
+      liveDirty.current = true
+      setLiveRevision(value=>value+1)
+    }
+    const changed = ()=>{
+      liveDirty.current = true
+      setLiveRevision(value=>value+1)
+    }
+    source.addEventListener("ready",ready)
+    source.addEventListener("sale-change",changed)
+    source.onerror = ()=>setLiveConnected(false)
+    return ()=>{ source.close(); clearTimeout(retryRefresh.current) }
+  },[hasLiveUpdates])
+
+  useEffect(()=>{
+    if (liveDirty.current) autoRefresh()
+  },[liveRevision,panel,updating])
+
+  useEffect(()=>{
+    workspaceActive.current = true
+    return ()=>{ workspaceActive.current = false; clearTimeout(retryRefresh.current) }
+  },[])
 
   useEffect(()=>{
     if (!reportPage || panel) return
@@ -307,7 +349,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
             {invalidRange && <div className="custom-report-error"><ErrorLine message={`Choose a date range in order, ending today or earlier, up to ${maxReportDays} days.`} /></div>}
           </form>}
           {reportPage&&<div className="report-refresh">
-            <span><i />Auto refresh · 1 min</span><time dateTime={data.updatedAt}>Updated {updatedTime}</time>
+            <span><i />{hasLiveUpdates ? liveConnected ? "Live updates" : "Connecting live updates…" : "Auto refresh · 1 min"}</span><time dateTime={data.updatedAt}>Updated {updatedTime}</time>
             <button className="text-button" type="button" disabled={updating} onClick={()=>void changePeriod()}><RefreshCw size={13} /> {updating ? "Updating…" : "Refresh now"}</button>
           </div>}
           <div className="page-body" key={page}>{screens[activePage as keyof typeof screens]}</div>
