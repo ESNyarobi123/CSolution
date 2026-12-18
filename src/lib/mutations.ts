@@ -569,6 +569,7 @@ async function editSale(db: Client, user: User, input: z.infer<typeof editSaleIn
     await db.query("INSERT INTO approval_requests (id,kind,requested_by,reason,payload,summary) VALUES ($1,'Sale edit',$2,$3,$4,$5)",
       [input.requestId, user.id, input.reason, JSON.stringify(input), JSON.stringify(summary)])
     await audit(db, user, "Approval requested", "Sale edit · " + sale.number)
+    await publishSaleChange(db,user.id)
     return { id: input.requestId, pending: true }
   }
   const kept = items.flatMap(item => item.lineId ? [item.lineId] : [])
@@ -642,6 +643,7 @@ async function requestApproval(db: Client, user: User, input: Extract<Action, { 
   await db.query("INSERT INTO approval_requests (id,kind,requested_by,reason,payload,summary) VALUES ($1,$2,$3,$4,$5,$6)",
     [payload.requestId,kind,user.id,reason,JSON.stringify(payload),JSON.stringify(result.summary)])
   await audit(db,user,"Approval requested",kind+" · "+payload.requestId)
+  await publishSaleChange(db,user.id)
   return { id:payload.requestId }
 }
 

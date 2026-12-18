@@ -81,6 +81,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const [mobile,setMobile] = useState(false)
   const [profile,setProfile] = useState(false)
   const [notice,setNotice] = useState("")
+  const [newApprovalIds,setNewApprovalIds] = useState<string[]>([])
   const [error,setError] = useState("")
   const [refreshError,setRefreshError] = useState("")
   const [liveConnected,setLiveConnected] = useState(false)
@@ -92,6 +93,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const autoPending = useRef(false)
   const workspaceActive = useRef(true)
   const liveDirty = useRef(false)
+  const knownApprovalIds = useRef(new Set(initial.approvals.map(item=>item.id)))
   const retryRefresh = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastRefreshedPage = useRef("overview")
   const windowNotice = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -108,6 +110,17 @@ export function Workspace({ initial }: { initial: Snapshot }) {
     .map(({label,kind,icon})=>({label,icon,run:()=>open({kind})}))
   const stockAlerts = data.products.filter(p=>p.active&&p.type==="Stocked"&&p.on_hand<=p.reorder).length
   const approvalAlerts = data.approvals.filter(item=>item.status===(frontOffice ? "Approved" : "Pending")).length
+  const newApprovals = data.approvals.filter(item=>newApprovalIds.includes(item.id) && item.status==="Pending")
+
+  useEffect(()=>{
+    if (!can(data.user.role,"reviewApprovals")) return
+    const pending = data.approvals.filter(item=>item.status==="Pending")
+    const incoming = pending.filter(item=>!knownApprovalIds.current.has(item.id)).map(item=>item.id)
+    for (const item of data.approvals) knownApprovalIds.current.add(item.id)
+    const pendingIds = new Set(pending.map(item=>item.id))
+    setNewApprovalIds(current=>[...new Set([...current,...incoming])].filter(id=>pendingIds.has(id)))
+  },[data.approvals,data.user.role])
+
   const autoRefresh = useEffectEvent(()=>{
     if (document.visibilityState!=="visible" || panel || updating || autoPending.current) return
     clearTimeout(retryRefresh.current)
@@ -145,6 +158,13 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   useEffect(()=>{
     if (liveDirty.current) autoRefresh()
   },[liveRevision,panel,updating])
+
+  useEffect(()=>{
+    if (!hasLiveUpdates) return
+    const resume = ()=>{ if (liveDirty.current) autoRefresh() }
+    document.addEventListener("visibilitychange",resume)
+    return ()=>document.removeEventListener("visibilitychange",resume)
+  },[hasLiveUpdates])
 
   useEffect(()=>{
     workspaceActive.current = true
@@ -358,6 +378,17 @@ export function Workspace({ initial }: { initial: Snapshot }) {
       </div>
     </div>
     {panel&&<WorkspaceModal key={panel.kind+("id" in panel?panel.id:"")} panel={panel} close={close} open={open} go={go} formProps={formProps} />}
+    {newApprovals.length>0&&<aside className="approval-notification" aria-label="New approval requests">
+      <span className="approval-notification-icon"><Bell size={20} /></span>
+      <div className="approval-notification-body">
+        <div role="status" aria-live="polite" aria-atomic="true">
+          <strong>{newApprovals.length>1 ? `${newApprovals.length} new approval requests` : newApprovals[0].kind==="Sale terms" ? "New negotiation request" : "New approval request"}</strong>
+          <p>{newApprovals.length>1 ? "Front Office requests are waiting for your approval." : `${newApprovals[0].requester} is waiting for your approval.`}</p>
+        </div>
+        <button type="button" className="text-button" onClick={()=>{ setNewApprovalIds([]);go("approvals/pending") }}>View requests <ArrowRight size={14} /></button>
+      </div>
+      <button type="button" className="icon-btn" aria-label="Dismiss approval notification" onClick={()=>setNewApprovalIds([])}><X size={17} /></button>
+    </aside>}
     {notice&&<div className="toast" role="status"><span><Check size={16} /></span>{notice}<button className="icon-btn" aria-label="Dismiss notice" onClick={()=>setNotice("")}><X size={17} /></button></div>}
   </>
 }
