@@ -9,31 +9,36 @@ import { maxReportDays, rangeDays, reportPresets } from "@/lib/report-period"
 export const dynamic = "force-dynamic"
 
 export async function GET(request: Request) {
-  const user = await getUser()
-  if (!user) return Response.json({ error: "Sign in again to continue." }, { status: 401 })
-  const search = new URL(request.url).searchParams
-  const detail = search.get("detail")
-  if (detail) {
-    const id = z.uuid().safeParse(search.get("id"))
-    if (!id.success) return Response.json({ error: "Invalid record." }, { status: 400 })
-    const permission = detail === "sale" ? "sales" : detail === "job" ? "viewJobs" : undefined
-    if (!permission || !can(user.role,permission)) return Response.json({ error: "Access denied." }, { status: 403 })
-    const data = detail === "sale" ? await getSale(id.data,user) : await getJob(id.data,user)
-    return data ? Response.json(data) : Response.json({ error: "Record could not be found." }, { status: 404 })
-  }
-  const preset = search.get("period") ?? search.get("days") ?? "today"
-  if (preset==="custom") {
-    const range = z.object({ from:z.iso.date(), to:z.iso.date() }).safeParse({
-      from:search.get("from"),to:search.get("to")
-    })
-    if (!range.success || range.data.from < "0002-01-01" || range.data.from > range.data.to ||
-      range.data.to > shopDay(new Date().toISOString()) || rangeDays(range.data) > maxReportDays) {
-      return Response.json({ error:`Choose a date range ending today or earlier, up to ${maxReportDays} days.` },{status:400})
+  try {
+    const user = await getUser()
+    if (!user) return Response.json({ error: "Sign in again to continue." }, { status: 401 })
+    const search = new URL(request.url).searchParams
+    const detail = search.get("detail")
+    if (detail) {
+      const id = z.uuid().safeParse(search.get("id"))
+      if (!id.success) return Response.json({ error: "Invalid record." }, { status: 400 })
+      const permission = detail === "sale" ? "sales" : detail === "job" ? "viewJobs" : undefined
+      if (!permission || !can(user.role,permission)) return Response.json({ error: "Access denied." }, { status: 403 })
+      const data = detail === "sale" ? await getSale(id.data,user) : await getJob(id.data,user)
+      return data ? Response.json(data) : Response.json({ error: "Record could not be found." }, { status: 404 })
     }
-    return Response.json(await getSnapshot(user,{preset,...range.data}))
+    const preset = search.get("period") ?? search.get("days") ?? "today"
+    if (preset==="custom") {
+      const range = z.object({ from:z.iso.date(), to:z.iso.date() }).safeParse({
+        from:search.get("from"),to:search.get("to")
+      })
+      if (!range.success || range.data.from < "0002-01-01" || range.data.from > range.data.to ||
+        range.data.to > shopDay(new Date().toISOString()) || rangeDays(range.data) > maxReportDays) {
+        return Response.json({ error:`Choose a date range ending today or earlier, up to ${maxReportDays} days.` },{status:400})
+      }
+      return Response.json(await getSnapshot(user,{preset,...range.data}))
+    }
+    const parsed = z.enum(reportPresets).safeParse(preset)
+    return Response.json(await getSnapshot(user,{ preset:parsed.success ? parsed.data : "today" }))
+  } catch (error) {
+    console.error("Shop read failed", error instanceof Error ? error.message : error)
+    return Response.json({ error:"Shop records are temporarily unavailable. Please try again." },{status:503})
   }
-  const parsed = z.enum(reportPresets).safeParse(preset)
-  return Response.json(await getSnapshot(user,{ preset:parsed.success ? parsed.data : "today" }))
 }
 
 export async function POST(request: Request) {

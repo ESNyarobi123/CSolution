@@ -22,6 +22,8 @@ RUN npm run build
 # contain the SQL files or the setup script, so migrations need their own stage.
 FROM node:22-bookworm-slim AS migrate
 WORKDIR /app
+ARG VCS_REF
+LABEL org.opencontainers.image.revision=${VCS_REF}
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
@@ -33,6 +35,8 @@ CMD ["npm", "run", "db:setup"]
 # modules it actually traced, which keeps this layer small.
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
+ARG VCS_REF
+LABEL org.opencontainers.image.revision=${VCS_REF}
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3085

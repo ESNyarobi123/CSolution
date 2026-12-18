@@ -6,9 +6,14 @@ const globalDatabase = globalThis as typeof globalThis & { csolutionPool?: pg.Po
 export const pool = globalDatabase.csolutionPool ?? new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   max: 10,
-  connectionTimeoutMillis: 5000
+  connectionTimeoutMillis: 15000,
+  idleTimeoutMillis: 60000,
+  keepAlive: true
 })
-if (process.env.NODE_ENV !== "production") globalDatabase.csolutionPool = pool
+if (!globalDatabase.csolutionPool) {
+  pool.on("error", error => console.error("Idle database connection failed", error.message))
+  globalDatabase.csolutionPool = pool
+}
 
 export type Client = PoolClient
 
@@ -24,10 +29,10 @@ export async function first<T extends QueryResultRow = QueryResultRow>(
   return (await rows<T>(db, sql, values))[0]
 }
 
-export async function transaction<T>(run: (db: Client) => Promise<T>): Promise<T> {
+export async function transaction<T>(run: (db: Client) => Promise<T>, readOnly = false): Promise<T> {
   const client = await pool.connect()
   try {
-    await client.query("BEGIN")
+    await client.query(readOnly ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN")
     const result = await run(client)
     await client.query("COMMIT")
     return result

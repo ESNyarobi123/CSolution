@@ -145,6 +145,12 @@ async function deleteRecord(db: Client, user: User, record: DeletableRecord, rec
     const quoted = await first(db, "SELECT id FROM quotations WHERE lines @> $1::jsonb LIMIT 1",
       [JSON.stringify([{ productId:recordId }])])
     if (quoted) throw new ShopError("This product is used in a quotation. Archive it to keep the quotation history.",409)
+    const history = await first(db, `SELECT 1 WHERE
+      EXISTS (SELECT 1 FROM sale_items WHERE product_id=$1) OR
+      EXISTS (SELECT 1 FROM purchase_items WHERE product_id=$1) OR
+      EXISTS (SELECT 1 FROM installation_items WHERE product_id=$1) OR
+      EXISTS (SELECT 1 FROM stock_movements WHERE product_id=$1)`, [recordId])
+    if (history) throw new ShopError(linkedRecordMessage.products,409)
   }
   if (record === "quotations" && item.sale_id) throw new ShopError(linkedRecordMessage.quotations,409)
   if (record === "installations" && (item.sale_id || item.completed_at || !["Scheduled","Cancelled"].includes(item.status))) {
@@ -232,12 +238,7 @@ async function checkoutBuyer(db: Client, user: User, input: Checkout, preview = 
 }
 
 async function checkSerial(db: Client, productId: string, serial: string) {
-  const existing = await first(db, `SELECT l.id FROM sale_items l
-    WHERE l.product_id=$1 AND l.serial<>'' AND lower(l.serial)=lower($2)
-    AND NOT EXISTS (SELECT 1 FROM returns r WHERE r.sale_item_id=l.id AND r.restock)
-    UNION ALL
-    SELECT i.id FROM installation_items i WHERE i.product_id=$1 AND i.serial<>'' AND lower(i.serial)=lower($2)
-    LIMIT 1`, [productId,serial])
+  const existing = await serialInUse(db,productId,serial,[])
   if (existing) throw new ShopError(`Serial ${serial} is already recorded as sold or installed.`,409)
 }
 

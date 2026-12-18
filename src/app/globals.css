@@ -127,6 +127,11 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .custom-report-period .field { flex: 0 1 146px; }
 .custom-report-error { flex-basis: 100%; }
 .main-footer { display: flex; justify-content: space-between; gap: 12px; color: var(--subtle); font-size: 10.5px; padding: 18px 0; }
+.connection-error { display: grid; min-height: 100dvh; place-items: center; padding: 20px; }
+.connection-error > section { width: min(100%,460px); display: grid; gap: 18px; padding: 28px; }
+.connection-error h1 { font-size: 24px; }
+.connection-error p { color: var(--muted); }
+.connection-error .button { justify-self: start; }
 
 .metric-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap: 14px; margin-bottom: 16px; }
 .metric { min-width: 0; border: 1px solid var(--line); border-radius: 13px; padding: 13px 15px 14px; background: white; box-shadow: var(--shadow); }

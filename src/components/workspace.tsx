@@ -82,11 +82,13 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const [profile,setProfile] = useState(false)
   const [notice,setNotice] = useState("")
   const [error,setError] = useState("")
+  const [refreshError,setRefreshError] = useState("")
   const [updating,setUpdating] = useState(false)
   const [period,setPeriod] = useState<ReportPeriod>({preset:"today"})
   const [customDates,setCustomDates] = useState<Snapshot["reportRange"] | null>(null)
   const generation = useRef(0)
   const autoPending = useRef(false)
+  const lastRefreshedPage = useRef("overview")
   const windowNotice = useRef<ReturnType<typeof setTimeout> | null>(null)
   const available = navigationFor(data.user.role)
   const active = available.flatMap(group=>group.links).find(link=>link.id===page.split("/")[0]) ?? available[0].links[0]
@@ -103,7 +105,8 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const autoRefresh = useEffectEvent(()=>{
     if (document.visibilityState!=="visible" || panel || updating || autoPending.current) return
     autoPending.current = true
-    void refresh().catch(()=>undefined).finally(()=>{ autoPending.current = false })
+    void refresh().catch(()=>setRefreshError("Could not refresh the latest figures. Use Refresh now to try again."))
+      .finally(()=>{ autoPending.current = false })
   })
 
   useEffect(()=>{
@@ -117,6 +120,8 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   },[reportPage,panel,data.updatedAt])
 
   useEffect(()=>{
+    if (lastRefreshedPage.current===activePage) return
+    lastRefreshedPage.current = activePage
     if (activePage==="overview" || activePage==="approvals") autoRefresh()
   },[activePage])
 
@@ -156,6 +161,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
     if (generation.current===run) {
       setData(next)
       setPeriod(nextPeriod)
+      setRefreshError("")
     }
     return next
   }
@@ -287,6 +293,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
             </div>}
           </div>
           <ErrorLine message={error} />
+          <ErrorLine message={refreshError} />
           {showPeriod && customDates && <form className="panel custom-report-period" onSubmit={event=>{
             event.preventDefault()
             if (!invalidRange) void changePeriod({preset:"custom",...customDates})

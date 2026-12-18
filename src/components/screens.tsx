@@ -288,7 +288,7 @@ export function Documents({ data,open,page,go }: Props & { page:string; go:(page
   const source = tab==="receipts" ? receipts : data.sales
   const sales = source.filter(sale=>match(fields(sale.number,sale.invoice,sale.customer_name),tab==="receipts" ? sale.last_payment_at ?? sale.created_at : sale.created_at,sale.status,sale.buyer_type))
   const total = tab==="quotations" ? quotes.reduce((sum,quote)=>sum+quote.total,0) :
-    sales.reduce((sum,sale)=>sum+(tab==="receipts" ? sale.paid : sale.total),0)
+    sales.reduce((sum,sale)=>sum+(sale.status==="Voided" ? 0 : tab==="receipts" ? sale.paid : sale.total),0)
   const count = tab==="quotations" ? quotes.length : sales.length
   const size = tab==="quotations" ? data.quotes.length : source.length
   const buyerLabel = (name:string,type:string)=><span>{name}<small className="table-sub">{type}</small></span>
@@ -302,7 +302,7 @@ export function Documents({ data,open,page,go }: Props & { page:string; go:(page
     <article className="panel sales-list">
       <div className="sales-list-head">
         <div><h2>{documentTabs.find(item=>item.id===tab)?.title}</h2><p aria-live="polite">{num(count)} of {num(size)} records</p></div>
-        <div className="list-total"><small>{tab==="receipts" ? "Amount paid" : "Matching total"}</small><strong>{money(total)}</strong></div>
+        <div className="list-total"><small>{tab==="receipts" ? "Amount paid" : tab==="invoices" ? "Invoice total · excluding voids" : "Matching total"}</small><strong>{money(total)}</strong></div>
       </div>
       <div className="document-filters">
         <SearchBox value={query} change={value=>change("query",value)} placeholder="Search document, sale or buyer…" />

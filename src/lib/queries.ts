@@ -1,5 +1,5 @@
 import { can, ownSalesOnly, type User } from "./access"
-import { first, pool, rows } from "./db"
+import { first, pool, rows, transaction, type Client } from "./db"
 import { offsetDay, rangeDays, reportRange, type ReportPeriod, type ReportRange } from "./report-period"
 import type { Approval, Breakdown, Business, Customer, Expense, Group, Job, JobDetail, Person, Product, Purchase, Quote, Sale, SaleDetail, SerialRecord, SeriesPoint, Snapshot, Staff, StockMovement } from "./model"
 
@@ -44,19 +44,28 @@ const dailyResults = `WITH dates AS (
     total-tax AS revenue, cost AS cost_of_sales, 0 AS installation_materials, 0 AS installation_expenses,
     1 AS sale_count, 0 AS overhead, 0 AS collected FROM sales
     WHERE voided_at IS NULL AND ($3::uuid IS NULL OR cashier_id=$3)
+      AND created_at >= $1::date::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
+      AND created_at < ($2::date+1)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
   UNION ALL
   SELECT (r.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,-r.credit+r.tax_credit,
     CASE WHEN r.restock THEN -l.cost*r.quantity ELSE 0 END,0,0,0,0,-r.refund
   FROM returns r JOIN sale_items l ON l.id=r.sale_item_id JOIN sales s ON s.id=l.sale_id
     WHERE s.voided_at IS NULL AND ($3::uuid IS NULL OR s.cashier_id=$3)
+      AND r.created_at >= $1::date::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
+      AND r.created_at < ($2::date+1)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
   UNION ALL
   SELECT incurred,0,0,0,CASE WHEN job_id IS NOT NULL THEN amount ELSE 0 END,0,CASE WHEN job_id IS NULL THEN amount ELSE 0 END,0
     FROM expenses WHERE $3::uuid IS NULL AND incurred BETWEEN $1::date AND $2::date
   UNION ALL
-  SELECT (created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,0,0,quantity*cost,0,0,0,0 FROM installation_items WHERE $3::uuid IS NULL
+  SELECT (created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,0,0,quantity*cost,0,0,0,0 FROM installation_items
+    WHERE $3::uuid IS NULL
+      AND created_at >= $1::date::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
+      AND created_at < ($2::date+1)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
   UNION ALL
   SELECT (p.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date,0,0,0,0,0,0,p.amount
     FROM payments p JOIN sales s ON s.id=p.sale_id WHERE s.voided_at IS NULL AND ($3::uuid IS NULL OR s.cashier_id=$3)
+      AND p.created_at >= $1::date::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
+      AND p.created_at < ($2::date+1)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'
 )
 SELECT dates.day::text,COALESCE(sum(revenue),0) AS sales,COALESCE(sum(revenue-cost_of_sales-installation_materials-installation_expenses),0) AS profit,
   COALESCE(sum(cost_of_sales),0) AS "costOfSales",COALESCE(sum(installation_materials),0) AS "installationMaterials",
@@ -64,20 +73,26 @@ SELECT dates.day::text,COALESCE(sum(revenue),0) AS sales,COALESCE(sum(revenue-co
   COALESCE(sum(sale_count),0) AS sale_count, COALESCE(sum(overhead),0) AS overhead, COALESCE(sum(collected),0) AS collected
 FROM dates LEFT JOIN entries ON dates.day=entries.day GROUP BY dates.day ORDER BY dates.day`
 
-function groupCounts(table: "categories" | "brands") {
+function groupCounts(db: Client, table: "categories" | "brands") {
   const foreignKey = table === "categories" ? "category_id" : "brand_id"
-  return rows<Group>(pool, `SELECT g.*,count(p.id) AS product_count FROM ${table} g
+  return rows<Group>(db, `SELECT g.*,count(p.id) AS product_count FROM ${table} g
     LEFT JOIN products p ON p.${foreignKey}=g.id AND p.active GROUP BY g.id ORDER BY g.name`)
 }
 
-async function breakdown({ from,to }: ReportRange) {
-  const data = await rows<Breakdown & { kind: keyof Snapshot["breakdown"] }>(pool, `
-    WITH movement AS (
-      SELECT l.product_id,s.customer_id,s.buyer_type,l.quantity,
-        CASE WHEN s.subtotal=0 THEN 0 ELSE l.quantity*l.price*(s.subtotal-s.discount)/s.subtotal END AS revenue,
-        l.quantity*l.cost AS cost
+async function breakdown(db: Client, { from,to }: ReportRange) {
+  const data = await rows<Breakdown & { kind: keyof Snapshot["breakdown"] }>(db, `
+    WITH priced_lines AS (
+      SELECT l.*,s.customer_id,s.buyer_type,s.subtotal,s.discount,
+        sum(l.quantity*l.price) OVER (PARTITION BY s.id ORDER BY l.id ROWS UNBOUNDED PRECEDING) AS cumulative_amount
       FROM sale_items l JOIN sales s ON s.id=l.sale_id
       WHERE s.voided_at IS NULL AND (s.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $1::date AND $2::date
+    ), movement AS (
+      SELECT l.product_id,l.customer_id,l.buyer_type,l.quantity,
+        CASE WHEN l.subtotal=0 THEN 0 ELSE
+          round(l.cumulative_amount*(l.subtotal-l.discount)/l.subtotal) -
+          round((l.cumulative_amount-l.quantity*l.price)*(l.subtotal-l.discount)/l.subtotal) END AS revenue,
+        l.quantity*l.cost AS cost
+      FROM priced_lines l
       UNION ALL
       SELECT l.product_id,s.customer_id,s.buyer_type,-r.quantity,-r.credit+r.tax_credit,
         CASE WHEN r.restock THEN -l.cost*r.quantity ELSE 0 END
@@ -85,7 +100,7 @@ async function breakdown({ from,to }: ReportRange) {
       WHERE s.voided_at IS NULL AND (r.created_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $1::date AND $2::date
     )
     SELECT d.kind,d.name,d.product_id,d.sku,
-      round(sum(m.revenue)) AS sales,sum(m.quantity) AS units,round(sum(m.revenue-m.cost)) AS profit
+      sum(m.revenue) AS sales,sum(m.quantity) AS units,sum(m.revenue-m.cost) AS profit
     FROM movement m JOIN products p ON m.product_id=p.id LEFT JOIN categories c ON c.id=p.category_id
     LEFT JOIN brands b ON b.id=p.brand_id LEFT JOIN customers a ON a.id=m.customer_id AND m.buyer_type='Agent'
     CROSS JOIN LATERAL (VALUES
@@ -99,99 +114,101 @@ async function breakdown({ from,to }: ReportRange) {
 }
 
 export async function getSnapshot(user: User, period: ReportPeriod = { preset:"today" }): Promise<Snapshot> {
-  const { today } = (await first<{ today: string }>(pool, `SELECT ${localDay}::text AS today`))!
-  const range = reportRange(today,period)
-  const days = rangeDays(range)
-  const financials = can(user.role, "reports")
-  const costs = can(user.role, "costs")
-  const sells = can(user.role, "sales")
-  const inventory = can(user.role, "inventory")
-  const managesJobs = can(user.role, "jobs")
-  const viewsJobs = can(user.role, "viewJobs")
-  const technician = user.role === "Technician"
-  const admin = can(user.role, "admin")
-  const ownSales = ownSalesOnly(user.role)
-  const salesOwner = ownSales ? user.id : null
-  const ownRequests = can(user.role,"requestJobs")
-  const jobScope = technician ? " WHERE j.technician_id=$1" : ownRequests ? " WHERE j.created_by=$1" : ""
-  const [business, products, categories, brands, customers, suppliers, purchases, movements,
-    sales, quotes, jobs, staff, expenses, audit, daily, stock, report, balance, serials, approvals] = await Promise.all([
-    first<Business>(pool, "SELECT name,phone,email,address,invoice_prefix,currency FROM business WHERE id=1"),
-    rows<Product>(pool, `SELECT p.id,p.name,p.sku,p.category_id,p.brand_id,c.name AS category,b.name AS brand,p.type,
-      p.unit,p.description,${costs ? "p.cost," : ""}p.price,p.agent_price,p.reorder,p.warranty,p.on_hand,p.active,p.image_url,p.installation
-      FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN brands b ON b.id=p.brand_id
-      ${ownSales ? "WHERE p.active" : ""} ORDER BY p.active DESC,p.name`),
-    groupCounts("categories"), groupCounts("brands"),
-    sells ? rows<Customer>(pool, `SELECT c.*,count(s.id) AS sales_count,COALESCE(sum(s.balance),0) AS outstanding
-      FROM customers c LEFT JOIN (${saleSummary} WHERE s.voided_at IS NULL${ownSales ? " AND s.cashier_id=$1" : ""}) s ON s.customer_id=c.id
-      GROUP BY c.id ORDER BY c.name`, ownSales ? [user.id] : []) : [],
-    inventory ? rows<Person>(pool, "SELECT id,name,phone,email,address FROM suppliers ORDER BY name") : [],
-    inventory ? rows<Purchase>(pool, `SELECT p.id,p.number,s.name AS supplier,p.reference,p.total,p.created_at
-      FROM purchases p JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.created_at DESC`) : [],
-    inventory ? rows<StockMovement>(pool, `SELECT m.id,m.product_id,p.name AS product,p.sku,m.kind,m.delta,m.reference,u.name AS staff,m.created_at
-      FROM stock_movements m JOIN products p ON p.id=m.product_id JOIN staff u ON u.id=m.staff_id ORDER BY m.created_at DESC`) : [],
-    sells ? rows<Sale>(pool, saleSummary + (ownSales ? " WHERE s.cashier_id=$1" : "") + " ORDER BY s.created_at DESC", ownSales ? [user.id] : []).then(items => {
-      if (financials) return items
-      return items.map(({ cost: _cost, net_cost: _netCost, ...item }) => item)
-    }) : [],
-    sells ? rows<Quote>(pool, `SELECT id,version,number,customer_id,customer_name,buyer_type,lines,discount,tax,total,valid_until::text,sale_id,created_at
-      FROM quotations ${ownSales ? "WHERE created_by=$1" : ""} ORDER BY created_at DESC`, ownSales ? [user.id] : []) : [],
-    viewsJobs ? rows<Job>(pool, jobSummary + jobScope + " ORDER BY j.created_at DESC", jobScope ? [user.id] : []).then(items => {
-      if (financials) return items
-      return items.map(({ material_cost: _materials, extra_cost: _expenses, ...item }) => item)
-    }) : [],
-    admin ? rows<Staff>(pool, "SELECT id,name,email,role,active FROM staff ORDER BY name") :
-      managesJobs ? rows<Staff>(pool, "SELECT id,name,role,active,'' AS email FROM staff WHERE role='Technician' AND active ORDER BY name") : [],
-    financials ? rows<Expense>(pool, expenseList + " ORDER BY e.incurred DESC,e.created_at DESC") : [],
-    admin ? rows<Snapshot["audit"][number]>(pool, `SELECT a.id,a.action,a.detail,u.name AS staff,a.created_at
-      FROM audit_logs a JOIN staff u ON u.id=a.staff_id ORDER BY a.created_at DESC`) : [],
-    sells ? rows<Omit<Required<SeriesPoint>, "net"> & { sale_count: number }>(pool, dailyResults, [offsetDay(range.from,-days),range.to,salesOwner]) : [],
-    first(pool, `SELECT count(*) FILTER (WHERE active) AS skus,${financials ? "COALESCE(sum(cost*on_hand),0)" : "0"} AS value
-      FROM products WHERE type='Stocked'`),
-    financials ? breakdown(range) : { products: [], brands: [], categories: [], agents: [] },
-    sells ? first(pool, "SELECT COALESCE(sum(balance),0) AS value FROM (" + saleSummary + " WHERE s.voided_at IS NULL" + (ownSales ? " AND s.cashier_id=$1" : "") + ") s", ownSales ? [user.id] : []) : undefined,
-    inventory ? rows<SerialRecord>(pool, `SELECT DISTINCT ON (product_id,lower(serial))
-      id,serial,product,sku,reference,source,customer,warranty_until,status
-      FROM (
-        SELECT l.id,l.product_id,l.serial,l.name AS product,p.sku,s.number AS reference,'Sale' AS source,
-          s.customer_name AS customer,l.warranty_until::text,
-          CASE WHEN r.restock THEN 'Restocked' WHEN r.id IS NOT NULL THEN 'Returned' ELSE 'Sold' END AS status,
-          COALESCE(r.created_at,s.created_at) AS activity
-        FROM sale_items l JOIN sales s ON l.sale_id=s.id JOIN products p ON p.id=l.product_id
-        LEFT JOIN returns r ON r.sale_item_id=l.id WHERE l.serial<>'' AND s.voided_at IS NULL
-        UNION ALL
-        SELECT i.id,i.product_id,i.serial,p.name,p.sku,j.number,'Extra installation material',
-          COALESCE(c.name,s.customer_name),NULL,'Installed',i.created_at
-        FROM installation_items i JOIN products p ON p.id=i.product_id JOIN installations j ON j.id=i.job_id
-        LEFT JOIN customers c ON c.id=j.customer_id LEFT JOIN sales s ON s.id=j.sale_id WHERE i.serial<>''
-      ) tracked ORDER BY product_id,lower(serial),activity DESC`) : [],
-    can(user.role,"viewApprovals") ? rows<Approval>(pool, `SELECT a.id,a.kind,a.status,
-      requester.name AS requester,a.reason,reviewer.name AS reviewer,a.review_note,a.reviewed_at,a.created_at,a.result_sale_id,a.summary
-      FROM approval_requests a JOIN staff requester ON requester.id=a.requested_by LEFT JOIN staff reviewer ON reviewer.id=a.reviewed_by
-      WHERE ($1::uuid IS NULL OR a.requested_by=$1) ORDER BY (a.status='Pending') DESC,a.created_at DESC`,
-      [can(user.role,"reviewApprovals") ? null : user.id]) : []
-  ])
-  const aggregate = (data: typeof daily) => data.reduce((a, p) => ({
-    revenue: a.revenue + p.sales, profit: a.profit + p.profit, net: a.net + p.profit - p.overhead,
-    costOfSales: a.costOfSales + p.costOfSales, installationMaterials: a.installationMaterials + p.installationMaterials,
-    installationExpenses: a.installationExpenses + p.installationExpenses,
-    overhead: a.overhead + p.overhead, collected: a.collected + p.collected, saleCount: a.saleCount + p.sale_count
-  }), { revenue: 0, profit: 0, net: 0, costOfSales: 0, installationMaterials: 0, installationExpenses: 0, overhead: 0, collected: 0, saleCount: 0 })
-  const current = daily.slice(days)
-  const total = aggregate(current)
-  const prior = aggregate(daily.slice(0, days))
-  return {
-    user, business: business!, today, days, reportRange:range, updatedAt: new Date().toISOString(),
-    kpi: { revenue: total.revenue, collected: total.collected, saleCount: total.saleCount, stockCount: stock!.skus,
-      ...(financials ? { profit: total.profit, net: total.net, overhead: total.overhead, costOfSales: total.costOfSales,
-        installationMaterials: total.installationMaterials, installationExpenses: total.installationExpenses, stockValue: stock!.value } : {}),
-      ...(sells ? { outstanding: balance?.value ?? 0 } : {}) },
-    previous: { revenue: prior.revenue, collected: prior.collected, ...(financials ? { profit: prior.profit, net: prior.net } : {}) },
-    series: current.map(p => ({ day: p.day, sales: p.sales, collected: p.collected,
-      ...(financials ? { profit: p.profit, net: p.profit-p.overhead, overhead: p.overhead, costOfSales: p.costOfSales,
-        installationMaterials: p.installationMaterials, installationExpenses: p.installationExpenses } : {}) })),
-    products, categories, brands, customers, suppliers, purchases, movements, serials, sales, quotes, jobs, staff, expenses, audit, approvals, breakdown: report
-  }
+  return transaction(async db => {
+    const { today } = (await first<{ today: string }>(db, `SELECT ${localDay}::text AS today`))!
+    const range = reportRange(today,period)
+    const days = rangeDays(range)
+    const financials = can(user.role, "reports")
+    const costs = can(user.role, "costs")
+    const sells = can(user.role, "sales")
+    const inventory = can(user.role, "inventory")
+    const managesJobs = can(user.role, "jobs")
+    const viewsJobs = can(user.role, "viewJobs")
+    const technician = user.role === "Technician"
+    const admin = can(user.role, "admin")
+    const ownSales = ownSalesOnly(user.role)
+    const salesOwner = ownSales ? user.id : null
+    const ownRequests = can(user.role,"requestJobs")
+    const jobScope = technician ? " WHERE j.technician_id=$1" : ownRequests ? " WHERE j.created_by=$1" : ""
+    const [business, products, categories, brands, customers, suppliers, purchases, movements,
+      sales, quotes, jobs, staff, expenses, audit, daily, stock, report, balance, serials, approvals] = [
+      await first<Business>(db, "SELECT name,phone,email,address,invoice_prefix,currency FROM business WHERE id=1"),
+      await rows<Product>(db, `SELECT p.id,p.name,p.sku,p.category_id,p.brand_id,c.name AS category,b.name AS brand,p.type,
+        p.unit,p.description,${costs ? "p.cost," : ""}p.price,p.agent_price,p.reorder,p.warranty,p.on_hand,p.active,p.image_url,p.installation
+        FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN brands b ON b.id=p.brand_id
+        ${ownSales ? "WHERE p.active" : ""} ORDER BY p.active DESC,p.name`),
+      await groupCounts(db,"categories"), await groupCounts(db,"brands"),
+      sells ? await rows<Customer>(db, `SELECT c.*,count(s.id) AS sales_count,COALESCE(sum(s.balance),0) AS outstanding
+        FROM customers c LEFT JOIN (${saleSummary} WHERE s.voided_at IS NULL${ownSales ? " AND s.cashier_id=$1" : ""}) s ON s.customer_id=c.id
+        GROUP BY c.id ORDER BY c.name`, ownSales ? [user.id] : []) : [],
+      inventory ? await rows<Person>(db, "SELECT id,name,phone,email,address FROM suppliers ORDER BY name") : [],
+      inventory ? await rows<Purchase>(db, `SELECT p.id,p.number,s.name AS supplier,p.reference,p.total,p.created_at
+        FROM purchases p JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.created_at DESC`) : [],
+      inventory ? await rows<StockMovement>(db, `SELECT m.id,m.product_id,p.name AS product,p.sku,m.kind,m.delta,m.reference,u.name AS staff,m.created_at
+        FROM stock_movements m JOIN products p ON p.id=m.product_id JOIN staff u ON u.id=m.staff_id ORDER BY m.created_at DESC`) : [],
+      sells ? await rows<Sale>(db, saleSummary + (ownSales ? " WHERE s.cashier_id=$1" : "") + " ORDER BY s.created_at DESC", ownSales ? [user.id] : []).then(items => {
+        if (financials) return items
+        return items.map(({ cost: _cost, net_cost: _netCost, ...item }) => item)
+      }) : [],
+      sells ? await rows<Quote>(db, `SELECT id,version,number,customer_id,customer_name,buyer_type,lines,discount,tax,total,valid_until::text,sale_id,created_at
+        FROM quotations ${ownSales ? "WHERE created_by=$1" : ""} ORDER BY created_at DESC`, ownSales ? [user.id] : []) : [],
+      viewsJobs ? await rows<Job>(db, jobSummary + jobScope + " ORDER BY j.created_at DESC", jobScope ? [user.id] : []).then(items => {
+        if (financials) return items
+        return items.map(({ material_cost: _materials, extra_cost: _expenses, ...item }) => item)
+      }) : [],
+      admin ? await rows<Staff>(db, "SELECT id,name,email,role,active FROM staff ORDER BY name") :
+        managesJobs ? await rows<Staff>(db, "SELECT id,name,role,active,'' AS email FROM staff WHERE role='Technician' AND active ORDER BY name") : [],
+      financials ? await rows<Expense>(db, expenseList + " ORDER BY e.incurred DESC,e.created_at DESC") : [],
+      admin ? await rows<Snapshot["audit"][number]>(db, `SELECT a.id,a.action,a.detail,u.name AS staff,a.created_at
+        FROM audit_logs a JOIN staff u ON u.id=a.staff_id ORDER BY a.created_at DESC`) : [],
+      sells ? await rows<Omit<Required<SeriesPoint>, "net"> & { sale_count: number }>(db, dailyResults, [offsetDay(range.from,-days),range.to,salesOwner]) : [],
+      await first(db, `SELECT count(*) FILTER (WHERE active) AS skus,${financials ? "COALESCE(sum(cost*on_hand),0)" : "0"} AS value
+        FROM products WHERE type='Stocked'`),
+      financials ? await breakdown(db,range) : { products: [], brands: [], categories: [], agents: [] },
+      sells ? await first(db, "SELECT COALESCE(sum(balance),0) AS value FROM (" + saleSummary + " WHERE s.voided_at IS NULL" + (ownSales ? " AND s.cashier_id=$1" : "") + ") s", ownSales ? [user.id] : []) : undefined,
+      inventory ? await rows<SerialRecord>(db, `SELECT DISTINCT ON (product_id,lower(serial))
+        id,serial,product,sku,reference,source,customer,warranty_until,status
+        FROM (
+          SELECT l.id,l.product_id,l.serial,l.name AS product,p.sku,s.number AS reference,'Sale' AS source,
+            s.customer_name AS customer,l.warranty_until::text,
+            CASE WHEN r.restock THEN 'Restocked' WHEN r.id IS NOT NULL THEN 'Returned' ELSE 'Sold' END AS status,
+            COALESCE(r.created_at,s.created_at) AS activity
+          FROM sale_items l JOIN sales s ON l.sale_id=s.id JOIN products p ON p.id=l.product_id
+          LEFT JOIN returns r ON r.sale_item_id=l.id WHERE l.serial<>'' AND s.voided_at IS NULL
+          UNION ALL
+          SELECT i.id,i.product_id,i.serial,p.name,p.sku,j.number,'Extra installation material',
+            COALESCE(c.name,s.customer_name),NULL,'Installed',i.created_at
+          FROM installation_items i JOIN products p ON p.id=i.product_id JOIN installations j ON j.id=i.job_id
+          LEFT JOIN customers c ON c.id=j.customer_id LEFT JOIN sales s ON s.id=j.sale_id WHERE i.serial<>''
+        ) tracked ORDER BY product_id,lower(serial),activity DESC`) : [],
+      can(user.role,"viewApprovals") ? await rows<Approval>(db, `SELECT a.id,a.kind,a.status,
+        requester.name AS requester,a.reason,reviewer.name AS reviewer,a.review_note,a.reviewed_at,a.created_at,a.result_sale_id,a.summary
+        FROM approval_requests a JOIN staff requester ON requester.id=a.requested_by LEFT JOIN staff reviewer ON reviewer.id=a.reviewed_by
+        WHERE ($1::uuid IS NULL OR a.requested_by=$1) ORDER BY (a.status='Pending') DESC,a.created_at DESC`,
+        [can(user.role,"reviewApprovals") ? null : user.id]) : []
+    ]
+    const aggregate = (data: typeof daily) => data.reduce((a, p) => ({
+      revenue: a.revenue + p.sales, profit: a.profit + p.profit, net: a.net + p.profit - p.overhead,
+      costOfSales: a.costOfSales + p.costOfSales, installationMaterials: a.installationMaterials + p.installationMaterials,
+      installationExpenses: a.installationExpenses + p.installationExpenses,
+      overhead: a.overhead + p.overhead, collected: a.collected + p.collected, saleCount: a.saleCount + p.sale_count
+    }), { revenue: 0, profit: 0, net: 0, costOfSales: 0, installationMaterials: 0, installationExpenses: 0, overhead: 0, collected: 0, saleCount: 0 })
+    const current = daily.slice(days)
+    const total = aggregate(current)
+    const prior = aggregate(daily.slice(0, days))
+    return {
+      user, business: business!, today, days, reportRange:range, updatedAt: new Date().toISOString(),
+      kpi: { revenue: total.revenue, collected: total.collected, saleCount: total.saleCount, stockCount: stock!.skus,
+        ...(financials ? { profit: total.profit, net: total.net, overhead: total.overhead, costOfSales: total.costOfSales,
+          installationMaterials: total.installationMaterials, installationExpenses: total.installationExpenses, stockValue: stock!.value } : {}),
+        ...(sells ? { outstanding: balance?.value ?? 0 } : {}) },
+      previous: { revenue: prior.revenue, collected: prior.collected, ...(financials ? { profit: prior.profit, net: prior.net } : {}) },
+      series: current.map(p => ({ day: p.day, sales: p.sales, collected: p.collected,
+        ...(financials ? { profit: p.profit, net: p.profit-p.overhead, overhead: p.overhead, costOfSales: p.costOfSales,
+          installationMaterials: p.installationMaterials, installationExpenses: p.installationExpenses } : {}) })),
+      products, categories, brands, customers, suppliers, purchases, movements, serials, sales, quotes, jobs, staff, expenses, audit, approvals, breakdown: report
+    }
+  },true)
 }
 
 export async function getSale(id: string, user: User): Promise<SaleDetail | undefined> {
