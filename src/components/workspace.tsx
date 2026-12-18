@@ -74,6 +74,11 @@ const createEntries: { label:string; kind:"sale"|"quote"|"product"|"openingStock
   { label:"Add staff",kind:"staff",icon:UserPlus,permission:"admin" }
 ]
 
+function approvalDecisionKey(approval: Snapshot["approvals"][number]) {
+  if (approval.status==="Pending") return ""
+  return `${approval.status==="Rejected" ? "rejected" : "approved"}:${approval.reviewed_at ?? ""}`
+}
+
 export function Workspace({ initial }: { initial: Snapshot }) {
   const [data,setData] = useState(initial)
   const [page,setPage] = useState("overview")
@@ -82,6 +87,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const [profile,setProfile] = useState(false)
   const [notice,setNotice] = useState("")
   const [newApprovalIds,setNewApprovalIds] = useState<string[]>([])
+  const [decisionIds,setDecisionIds] = useState<string[]>([])
   const [error,setError] = useState("")
   const [refreshError,setRefreshError] = useState("")
   const [liveConnected,setLiveConnected] = useState(false)
@@ -94,6 +100,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const workspaceActive = useRef(true)
   const liveDirty = useRef(false)
   const knownApprovalIds = useRef(new Set(initial.approvals.map(item=>item.id)))
+  const knownDecisions = useRef(new Map(initial.approvals.map(item=>[item.id,approvalDecisionKey(item)])))
   const retryRefresh = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastRefreshedPage = useRef("overview")
   const windowNotice = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -109,8 +116,19 @@ export function Workspace({ initial }: { initial: Snapshot }) {
     .filter(entry=>can(data.user.role,entry.permission))
     .map(({label,kind,icon})=>({label,icon,run:()=>open({kind})}))
   const stockAlerts = data.products.filter(p=>p.active&&p.type==="Stocked"&&p.on_hand<=p.reorder).length
-  const approvalAlerts = data.approvals.filter(item=>item.status===(frontOffice ? "Approved" : "Pending")).length
+  const approvalAlerts = data.approvals.filter(item=>frontOffice ? item.status==="Approved" || decisionIds.includes(item.id) : item.status==="Pending").length
   const newApprovals = data.approvals.filter(item=>newApprovalIds.includes(item.id) && item.status==="Pending")
+  const decisions = decisionIds.flatMap(id=>data.approvals.filter(item=>item.id===id && item.status!=="Pending"))
+  const decision = decisions[0]
+
+  useEffect(()=>{
+    if (!can(data.user.role,"requestApprovals")) return
+    const reviewed = data.approvals.filter(item=>approvalDecisionKey(item))
+    const incoming = reviewed.filter(item=>knownDecisions.current.get(item.id)!==approvalDecisionKey(item)).map(item=>item.id)
+    for (const item of data.approvals) knownDecisions.current.set(item.id,approvalDecisionKey(item))
+    const reviewedIds = new Set(reviewed.map(item=>item.id))
+    setDecisionIds(current=>[...new Set([...current,...incoming])].filter(id=>reviewedIds.has(id)))
+  },[data.approvals,data.user.role])
 
   useEffect(()=>{
     if (!can(data.user.role,"reviewApprovals")) return
@@ -378,6 +396,23 @@ export function Workspace({ initial }: { initial: Snapshot }) {
       </div>
     </div>
     {panel&&<WorkspaceModal key={panel.kind+("id" in panel?panel.id:"")} panel={panel} close={close} open={open} go={go} formProps={formProps} />}
+    {decision&&<aside className={`approval-notification approval-decision ${decision.status==="Rejected" ? "rejected" : "approved"}`} aria-label="Approval decision notification">
+      <span className="approval-notification-icon">{decision.status==="Rejected" ? <X size={20} /> : <Check size={20} />}</span>
+      <div className="approval-notification-body">
+        <div role="status" aria-live="polite" aria-atomic="true">
+          <strong>{decision.kind==="Sale terms" ? "Negotiation" : "Request"} {decision.status==="Rejected" ? "rejected" : "approved"}</strong>
+          <p>{decision.summary.buyer} · {money(decision.summary.total)}</p>
+          <p>{decision.status==="Rejected" ? "Rejected" : "Approved"} by {decision.reviewer || "Admin"}.{decision.kind==="Sale terms" && decision.status==="Completed" && " Your sale has been recorded."}</p>
+          {decision.review_note&&<p className="approval-notification-note">{decision.review_note}</p>}
+          {decisions.length>1&&<p>{decisions.length} decision updates to review</p>}
+        </div>
+        <button type="button" className="text-button" onClick={()=>{
+          setDecisionIds(current=>current.filter(id=>id!==decision.id))
+          open({kind:"approvalDetail",id:decision.id})
+        }}>View decision <ArrowRight size={14} /></button>
+      </div>
+      <button type="button" className="icon-btn" aria-label="Dismiss decision notification" onClick={()=>setDecisionIds(current=>current.filter(id=>id!==decision.id))}><X size={17} /></button>
+    </aside>}
     {newApprovals.length>0&&<aside className="approval-notification" aria-label="New approval requests">
       <span className="approval-notification-icon"><Bell size={20} /></span>
       <div className="approval-notification-body">
