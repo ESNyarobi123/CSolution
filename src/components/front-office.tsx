@@ -39,8 +39,8 @@ export function FrontOfficeDashboard({ data,open,go }: WorkspaceProps & { go: (p
       </button>
     </section>
     <section className="metric-grid overview-metrics" aria-label="My front office metrics">
-      <Metric label={isToday ? "My sales today" : "My sales"} value={money(periodSales.reduce((sum,sale)=>sum+sale.total-sale.credits,0))}
-        icon={CreditCard} tone="blue" note={`${num(periodSales.length)} ${periodSales.length===1 ? "sale" : "sales"} · after returns`} />
+      <Metric label={isToday ? "My sales today" : "My sales"} value={money(data.kpi.revenue)}
+        icon={CreditCard} tone="blue" note="After returns, excluding tax" />
       <Metric label={isToday ? "My collections today" : "My collections"} value={money(data.kpi.collected)} icon={Wallet} tone="teal" note="Payments on my invoices less refunds" />
       <Metric label="My open balances" value={money(openBalances.reduce((sum,sale)=>sum+sale.balance,0))} icon={ReceiptText} tone="cyan"
         note={num(openBalances.length)+(openBalances.length===1 ? " invoice to follow up" : " invoices to follow up")} />
@@ -99,8 +99,9 @@ export function ApprovalDetail({ approval, data, open, close, save }: WorkspaceP
   const isReturn = approval.kind==="Return"
   const isEdit = approval.kind==="Sale edit"
   const { summary } = approval
-  const recordSale = decision==="record"
-  const saleDate = summary.soldOn ?? shopDay(approval.created_at)
+  const recordSale = !isReturn && !isEdit && decision==="approve"
+  const recordedSale = data.sales.find(sale=>sale.id===approval.result_sale_id)
+  const saleDate = recordedSale ? shopDay(recordedSale.created_at) : summary.soldOn ?? data.today
   const confirmPayment = summary.paid>0 && <label className="checkbox"><input type="checkbox" required />
     Confirm that {money(summary.paid)} was received by {summary.method}.</label>
   const detail = <div className="stack approval-detail">
@@ -145,21 +146,19 @@ export function ApprovalDetail({ approval, data, open, close, save }: WorkspaceP
   </div>
   if (admin && approval.status==="Pending") {
     return <Form close={close} submitDisabled={!decision}
-      label={decision==="reject" ? "Reject request" : isEdit ? "Approve and update sale" : isReturn ? "Approve and record return" : recordSale ? "Approve and record sale" : "Approve terms"}
-      onSave={form=>save({action:"reviewApproval",id:approval.id,decision:recordSale ? "approve" : decision,recordSale,note:val(form,"note")},
-        decision==="reject" ? "Request rejected" : isEdit ? "Sale updated" : recordSale ? "Sale approved and recorded" : isReturn ? "Return recorded" : "Terms approved · sale awaiting completion")}>
+      label={decision==="reject" ? "Reject request" : isEdit ? "Approve and update sale" : isReturn ? "Approve and record return" : "Approve and record sale"}
+      onSave={form=>save({action:"reviewApproval",id:approval.id,decision,recordSale,note:val(form,"note")},
+        decision==="reject" ? "Request rejected" : isEdit ? "Sale updated" : isReturn ? "Return recorded" : "Sale approved and recorded")}>
       {detail}
-      <Field label="Decision"><Select value={decision} required onChange={event=>setDecision(event.target.value)}>
+      <Field label="Decision"><Select aria-label="Decision" value={decision} required onChange={event=>setDecision(event.target.value)}>
         <option value="">Choose a decision</option>
-        {isReturn ? <option value="approve">Approve and record return</option> : isEdit ? <option value="approve">Approve and update sale</option> : <>
-          <option value="record">Approve and record sale</option><option value="approve">Approve terms only</option>
-        </>}
+        <option value="approve">{isReturn ? "Approve and record return" : isEdit ? "Approve and update sale" : "Approve and record sale"}</option>
         <option value="reject">Reject</option>
       </Select></Field>
       <Field label="Decision note"><textarea name="note" rows={2} maxLength={2000} required={decision==="reject"} /></Field>
       {decision==="approve" && isReturn && <p className="checkout-hint">Approval records the return, any refund and the selected stock adjustment.</p>}
       {decision==="approve" && isEdit && <p className="checkout-hint">Approval updates the invoice, stock and any linked installation. Payments already recorded stay as they are.</p>}
-      {decision==="approve" && !isReturn && !isEdit && <p className="checkout-hint">The sale appears in reports once Admin or Front Office completes it.</p>}
+      {recordSale && <p className="checkout-hint">Records this sale on {date(saleDate)} for {approval.requester} and updates both dashboards.</p>}
       {recordSale && confirmPayment}
     </Form>
   }

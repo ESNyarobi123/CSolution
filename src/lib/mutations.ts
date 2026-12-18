@@ -654,13 +654,15 @@ const approvalForUpdate = "SELECT * FROM approval_requests"
 async function reviewApproval(db: Client, user: User, input: Extract<Action, { action:"reviewApproval" }>) {
   if (input.decision==="reject" && !input.note) throw new ShopError("Enter a reason for rejecting this request.")
   const approval = required(await first<LockedApproval>(db,approvalForUpdate+" WHERE id=$1 FOR UPDATE",[input.id]),"Approval request could not be found.")
-  if (input.decision==="approve" && input.recordSale && approval.kind==="Sale terms") {
+  if (input.decision==="approve" && approval.kind==="Sale terms") {
     if (approval.status==="Completed") return { id:input.id,saleId:approval.result_sale_id }
-    if (approval.status!=="Pending") throw new ShopError("This request has already been reviewed.",409)
+    if (approval.status!=="Pending" && approval.status!=="Approved") throw new ShopError("This request has already been reviewed.",409)
     const sale = await recordApprovedSale(db,user,approval)
-    await db.query("UPDATE approval_requests SET reviewed_by=$2,review_note=$3,reviewed_at=now() WHERE id=$1",
-      [input.id,user.id,input.note])
-    await audit(db,user,"Approval granted",approval.kind+" · "+input.id)
+    if (approval.status==="Pending") {
+      await db.query("UPDATE approval_requests SET reviewed_by=$2,review_note=$3,reviewed_at=now() WHERE id=$1",
+        [input.id,user.id,input.note])
+      await audit(db,user,"Approval granted",approval.kind+" · "+input.id)
+    }
     return { id:input.id,saleId:sale.id }
   }
   if (approval.status!=="Pending") throw new ShopError("This request has already been reviewed.",409)
