@@ -8,6 +8,7 @@ import { date, initials, money, num, RequestError, requestJSON } from "@/lib/for
 import type { JobDetail, SaleDetail, Snapshot } from "@/lib/model"
 import { maxReportDays, rangeDays, type ReportPeriod } from "@/lib/report-period"
 import { Dashboard } from "./dashboard"
+import { NotificationSoundButton, useNotificationSound } from "./notification-sound"
 import { QuoteDocument, SaleDocument } from "./documents"
 import { CartForm, ContactForm, ExpenseForm, GroupForm, InstallationRequestForm, InstallationTypeForm, JobForm, JobStatusForm, MaterialForm, PaymentForm, ProductForm, PurchaseForm, PurchaseReferenceForm, ReturnForm, SaleEditForm, SaleVoidForm, SettingsForm, StaffForm, StockForm, type Save } from "./forms"
 import { ApprovalDetail, Approvals, FrontOfficeDashboard } from "./front-office"
@@ -76,7 +77,9 @@ const createEntries: { label:string; kind:"sale"|"quote"|"product"|"openingStock
 
 function approvalDecisionKey(approval: Snapshot["approvals"][number]) {
   if (approval.status==="Pending") return ""
-  return `${approval.status==="Rejected" ? "rejected" : "approved"}:${approval.reviewed_at ?? ""}`
+  // Server-rendered dates and API JSON dates must identify the same decision.
+  const reviewedAt = approval.reviewed_at ? new Date(approval.reviewed_at).getTime() : ""
+  return `${approval.status==="Rejected" ? "rejected" : "approved"}:${reviewedAt}`
 }
 
 export function Workspace({ initial }: { initial: Snapshot }) {
@@ -112,6 +115,8 @@ export function Workspace({ initial }: { initial: Snapshot }) {
   const sells = can(data.user.role,"sales")
   const canSeeInventory = can(data.user.role,"inventory")
   const hasLiveUpdates = can(data.user.role,"requestApprovals") || can(data.user.role,"reviewApprovals")
+  const sound = useNotificationSound(data.user.id,hasLiveUpdates)
+  const playNotificationSound = sound.play
   const createActions = createEntries
     .filter(entry=>can(data.user.role,entry.permission))
     .map(({label,kind,icon})=>({label,icon,run:()=>open({kind})}))
@@ -128,7 +133,8 @@ export function Workspace({ initial }: { initial: Snapshot }) {
     for (const item of data.approvals) knownDecisions.current.set(item.id,approvalDecisionKey(item))
     const reviewedIds = new Set(reviewed.map(item=>item.id))
     setDecisionIds(current=>[...new Set([...current,...incoming])].filter(id=>reviewedIds.has(id)))
-  },[data.approvals,data.user.role])
+    if (incoming.length) playNotificationSound(reviewed.some(item=>incoming.includes(item.id) && item.status==="Rejected") ? "rejected" : "approved")
+  },[data.approvals,data.user.role,playNotificationSound])
 
   useEffect(()=>{
     if (!can(data.user.role,"reviewApprovals")) return
@@ -137,7 +143,8 @@ export function Workspace({ initial }: { initial: Snapshot }) {
     for (const item of data.approvals) knownApprovalIds.current.add(item.id)
     const pendingIds = new Set(pending.map(item=>item.id))
     setNewApprovalIds(current=>[...new Set([...current,...incoming])].filter(id=>pendingIds.has(id)))
-  },[data.approvals,data.user.role])
+    if (incoming.length) playNotificationSound("request")
+  },[data.approvals,data.user.role,playNotificationSound])
 
   const autoRefresh = useEffectEvent(()=>{
     if (document.visibilityState!=="visible" || panel || updating || autoPending.current) return
@@ -338,6 +345,7 @@ export function Workspace({ initial }: { initial: Snapshot }) {
           <div className="topbar-actions">
             <ActionMenu label="Quick create" caption="Create" icon={Plus} actions={createActions} />
             <button className="global-search" onClick={()=>open({kind:"search"})} aria-label="Search workspace"><Search size={17} /><span>Search workspace</span><kbd>⌘ K</kbd></button>
+            {hasLiveUpdates&&<NotificationSoundButton {...sound} />}
             <button className="icon-btn alerts-btn" aria-label={stockAlerts+" stock alerts"} title={stockAlerts+" stock alerts"} onClick={()=>go(canSeeInventory?"inventory/low-stock":"products")}><Bell size={19} />{stockAlerts>0&&<i />}</button>
             <div className="topbar-divider" />
             <div className="profile-wrap">

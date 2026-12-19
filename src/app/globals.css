@@ -84,6 +84,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .global-search kbd { background: var(--white); border: 1px solid var(--line); border-radius: 4px; color: var(--subtle); font: 10px var(--body-font); padding: 2px 4px; }
 .icon-btn { width: 33px; height: 33px; display: inline-grid; place-items: center; flex: 0 0 auto; border: 0; padding: 0; border-radius: 8px; background: transparent; color: var(--muted); }
 .icon-btn:hover:not(:disabled) { background: var(--wash-blue); color: var(--blue-deep); }
+.notification-sound { display: inline-flex; justify-content: center; gap: 6px; width: auto; min-width: 33px; padding-inline: 7px; }
+.notification-sound span { font-size: 11px; white-space: nowrap; }
+.notification-sound.sound-on { color: var(--teal); background: var(--wash-teal); }
 .alerts-btn { position: relative; }
 .alerts-btn i { position: absolute; top: 5px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); border: 1px solid var(--white); }
 .topbar-divider { height: 26px; width: 1px; background: var(--line); }
@@ -396,6 +399,7 @@ input[type="checkbox"] { accent-color: var(--blue); }
   .mobile-menu { display: inline-grid; }
   .topbar { height: 53px; padding: 0 10px; }
   .topbar-actions,.breadcrumb { gap: 5px; }
+  .notification-sound span { display: none; }
   .breadcrumb > span,.breadcrumb > svg,.topbar-divider,.global-search span,.global-search kbd,.profile-name,.profile-btn > svg { display: none; }
   .global-search { width: 32px; height: 32px; padding: 0; justify-content: center; }
   .main-area { padding: 17px 12px 0; }
